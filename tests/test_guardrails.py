@@ -412,4 +412,92 @@ def test_check_clean_diff_and_slug_validation():
             guard.check_github_call(bad, f"repos/{bad}/issues", {"title": "t", "body": "b"})
 
 
+def test_purge_unsafe_symlinks_removes_escaping_dangling_and_secret_links(tmp_path):
+    import os
+    from prowl import tools
+
+    outside = tmp_path / "host_secret.txt"
+    outside.write_text("SECRET=1234", encoding="utf-8")
+    dst = tmp_path / "ws"
+    (dst / ".git").mkdir(parents=True)
+    (dst / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+    (dst / ".env").write_text("TOKEN=abc", encoding="utf-8")
+    (dst / "ok.py").write_text("x = 1\n", encoding="utf-8")
+
+    try:
+        os.symlink(outside, dst / "escape.txt")
+        os.symlink(dst / "missing.txt", dst / "dangling.txt")
+        os.symlink(dst / ".env", dst / "intra_secret.txt")
+        os.symlink(dst / ".git" / "config", dst / "intra_git.txt")
+        os.symlink(dst / "ok.py", dst / "safe_link.py")
+    except OSError as e:
+        if getattr(e, "winerror", None) == 1314:
+            pytest.skip("Windows Developer Mode / symlink privilege required")
+        raise
+
+    removed = tools._purge_unsafe_symlinks(dst)
+    assert removed == 4
+    assert not (dst / "escape.txt").exists() and not (dst / "escape.txt").is_symlink()
+    assert not (dst / "dangling.txt").is_symlink()
+    assert not (dst / "intra_secret.txt").is_symlink()
+    assert not (dst / "intra_git.txt").is_symlink()
+    assert (dst / "safe_link.py").is_symlink()
+
+
+def test_copy_ignore_excludes_secrets_but_keeps_examples(tmp_path):
+    from prowl import tools
+
+    repo = tmp_path / "repo"
+    (repo / ".aws").mkdir(parents=True)
+    (repo / ".aws" / "config").write_text("[default]\n", encoding="utf-8")
+    (repo / ".env").write_text("SECRET=12345678\n", encoding="utf-8")
+    (repo / ".env.example").write_text("SECRET=\n", encoding="utf-8")
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+
+    ws = Workspace(repo, tmp_path / "run", "ignore-test")
+    assert not (ws.ws / ".env").exists()
+    assert not (ws.ws / ".aws" / "config").exists()
+    assert (ws.ws / ".env.example").is_file()
+    assert (ws.ws / "app.py").is_file()
+
+
+def test_purge_unsafe_symlinks_logic_without_privilege(tmp_path, monkeypatch):
+    import os
+    from prowl import tools
+
+    dst = tmp_path / "ws"
+    (dst / ".git").mkdir(parents=True)
+    (dst / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+    (dst / ".env").write_text("TOKEN=abc", encoding="utf-8")
+    (dst / "ok.py").write_text("x = 1\n", encoding="utf-8")
+    for name in ("escape.txt", "abs.txt", "dangling.txt", "intra_secret.txt", "intra_git.txt", "safe_link.py"):
+        (dst / name).write_text("", encoding="utf-8")
+
+    outside = tmp_path / "host_secret.txt"
+    outside.write_text("SECRET=1234", encoding="utf-8")
+    links = {
+        dst / "escape.txt": ("../host_secret.txt", outside),
+        dst / "abs.txt": ("/etc/passwd", Path("/etc/passwd")),
+        dst / "dangling.txt": ("missing.txt", dst / "missing.txt"),
+        dst / "intra_secret.txt": (".env", dst / ".env"),
+        dst / "intra_git.txt": (".git/config", dst / ".git" / "config"),
+        dst / "safe_link.py": ("ok.py", dst / "ok.py"),
+    }
+    orig_is_symlink = Path.is_symlink
+    orig_resolve = Path.resolve
+    orig_readlink = os.readlink
+
+    monkeypatch.setattr(Path, "is_symlink", lambda self: self in links or orig_is_symlink(self))
+    monkeypatch.setattr(os, "readlink", lambda p: links[Path(p)][0] if Path(p) in links else orig_readlink(p))
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: links[self][1] if self in links else orig_resolve(self, strict=strict))
+
+    removed = tools._purge_unsafe_symlinks(dst)
+    assert removed == 5
+    for gone in ("escape.txt", "abs.txt", "dangling.txt", "intra_secret.txt", "intra_git.txt"):
+        assert not (dst / gone).exists()
+    assert (dst / "safe_link.py").exists()
+
+
+
+
 

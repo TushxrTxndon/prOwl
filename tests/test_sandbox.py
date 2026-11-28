@@ -74,3 +74,10 @@ def test_whole_fix_flow_runs_in_docker(tmp_path):
     recs = records(res["run_id"])
     assert next(r for r in recs if r["kind"] == "run_start")["sandbox"] == "docker"
     assert any("sandbox: docker" in r.get("output", "") for r in recs if r["kind"] == "tool_result")
+
+
+def test_docker_exit_125_from_test_code_is_reported_as_failure_not_unavailable(tmp_path):
+    (tmp_path / "test_exit125.py").write_text("import os\n\ndef test_boom():\n    os._exit(125)\n", encoding="utf-8")
+    code, out = run_pytest(tmp_path)
+    assert code == 125 and not out.startswith("sandbox unavailable")
+
