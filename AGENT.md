@@ -39,8 +39,8 @@ The documentation says "max 500 characters", but we probed the route live. It co
 
 It has no tool calling. Each call is built as follows:
 - **system**: the rules and the complete list of tools (including `push_fixup` and `post_report` `verdict`/`findings`), compressed into 473 UTF-8 bytes.
-- **message 1**: the agent's `NOTES:` first (so working memory is never truncated), followed by the `TASK:`.
-- **messages 2–10**: the last four actions and their non-empty observations, then the latest action.
+- **message 1**: the whole `TASK:`, so its rules (the finding shape, `push_fixup` before the review) are always in view. Notes used to share this slot and, once full, cut the task to its first 156 bytes; a live Treg round then posted the review before the fixup.
+- **messages 2–10**: the last four actions and their non-empty observations, then the latest action with the agent's `NOTES:`, the memory it wrote in that same reply.
 - **prompt**: the latest result, then "Next: one JSON action."
 
 The model replies `{"notes": "...", "tool": "...", "args": {...}}`. Every tool sizes its output within 380 UTF-8 bytes. Test logs and long events are condensed to their failure lines, and files are read in line windows. Replies that aren't JSON get a correction; three in a row end the run. Requests carry an `Idempotency-Key`, so retries never bill twice, and an `X-Treg-Route-Max-Cost` per-call ceiling. `tests/test_treg.py` checks every request against these byte limits during a full fix.

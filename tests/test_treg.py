@@ -75,9 +75,23 @@ def test_treg_notes_survive_long_task_and_empty_obs_becomes_dash():
     b.history.append({"action": '{"tool":"list_files","args":{"path":"empty"}}', "obs": ""})
     b.history.append({"action": '{"tool":"search","args":{"pattern":"foo"}}', "obs": ""})
     body = b.request_body()[0]
-    assert "KEY_FACT_ABC" in body["message_chain"][0]["message"]
+    assert "KEY_FACT_ABC" in body["message_chain"][-1]["message"]  # with the model's latest reply, where it wrote them
     assert all(m["message"] for m in body["message_chain"])
     assert body["user_prompt"].startswith("-")
+
+
+def test_full_notes_never_push_the_task_rules_out():
+    # live Treg round: once notes filled up, only 156 bytes of the PR task survived, so the model posted the review
+    # (which ends the run) before push_fixup and guessed the finding shape
+    task = agent.build_task({"type": "pull_request", "repo": "x", "title": "Review pr/42-partial-refunds: " + "t" * 60}, compact=True)
+    b = TregBackend("tok", "claude-opus-5", SYSTEM_COMPACT, transport=FakeTreg([]))
+    b.start(task, "initial_event", "r1")
+    b.notes = "n" * 300
+    b.history.append({"action": '{"tool":"edit_file","args":{"path":"shop/orders.py","old_text":"' + "o" * 120 +
+                      '","new_text":"' + "w" * 120 + '"}}', "obs": "edited"})
+    chain = b.request_body()[0]["message_chain"]
+    assert task in chain[0]["message"] and "push_fixup(title,explanation), then review" in chain[0]["message"]
+    assert "NOTES: nnn" in chain[-1]["message"] and all(len(m["message"].encode()) < 500 for m in chain)
 
 
 def test_parse_action_finds_json_in_prose():
@@ -106,7 +120,7 @@ def test_full_fix_through_the_treg_protocol(tmp_path):
     reqs = backend.transport.requests
     assert len(reqs) == 8  # 7 answers + 1 retried call
     # notes are the model's own memory: what it wrote at step 3 is in front of it at step 4 (request 4, after the retry)
-    assert "pricing.py line 10" in reqs[4]["message_chain"][0]["message"]
+    assert "pricing.py line 10" in reqs[4]["message_chain"][-1]["message"]
     assert res["cost_usd"] == pytest.approx(7 * 0.021)
 
 

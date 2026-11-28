@@ -275,8 +275,10 @@ class TregBackend(JsonActionBackend):
 
     def request_body(self) -> list:
         F = self.FIELD_BYTES
-        notes_part = clip_bytes(self.notes or "-", 320)
-        msg0 = clip_bytes(f"NOTES: {notes_part}\nTASK: {self.task}\nKeep key facts in notes.", F)
+        # The task goes first and whole: its tail holds the rules a run needs late (finding shape, push_fixup before the
+        # review). Sharing this slot with up to 320 bytes of notes cut it to 156 bytes. The notes ride with the model's
+        # latest reply instead, which is where it wrote them.
+        msg0 = clip_bytes(f"TASK: {self.task}\nKeep key facts in notes.", F)
         chain = [{"role": "user", "message": msg0}]
         recent = self.history[-5:]
         for h in recent[:-1]:
@@ -284,7 +286,9 @@ class TregBackend(JsonActionBackend):
                 {"role": "ai", "message": clip_bytes(h["action"] or "-", F)},
                 {"role": "user", "message": clip_bytes(h["obs"] or "-", F)},
             ]
-        chain.append({"role": "ai", "message": clip_bytes(recent[-1]["action"] or "-", F)})
+        last = clip_bytes(recent[-1]["action"] or "-", F - 70)  # leaves at least 62 bytes of notes
+        notes = clip_bytes(self.notes or "-", F - len(last.encode("utf-8")) - 8)
+        chain.append({"role": "ai", "message": f"{last}\nNOTES: {notes}"})
         prompt = clip_bytes(recent[-1]["obs"] or "-", F - 25) + "\nNext: one JSON action."
         return [{"model_name": self.model, "system_message": self.system, "message_chain": chain,
                  "user_prompt": prompt, "max_output_tokens": self.max_output_tokens, "temperature": 0.2}]
