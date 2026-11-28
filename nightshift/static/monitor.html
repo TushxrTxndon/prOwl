@@ -1,0 +1,631 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nightshift</title>
+<style>
+:root {
+  --panel: #1F2B2A;      /* signal-box panel */
+  --panel-2: #26363A;    /* raised blocks */
+  --panel-3: #2E403F;
+  --rule: #3A4C4A;
+  --track: #DCD6C3;      /* ivory track */
+  --track-dim: #475957;
+  --text: #ECE7DA;
+  --muted: #A3B1AD;
+  --green: #79C79A;      /* proceed: done, allowed */
+  --amber: #F0B44C;      /* caution: working, needs you */
+  --red: #E8635A;        /* stop: blocked, stopped */
+  --lamp-off: #3E4F4D;
+  --ui: "Bahnschrift", "DIN Alternate", "DIN Next", "Barlow", "Roboto Condensed", "Segoe UI", system-ui, sans-serif;
+  --ui-narrow: "Bahnschrift SemiCondensed", "Bahnschrift", "DIN Condensed", "Roboto Condensed", "Arial Narrow", sans-serif;
+  --code: "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { background: var(--panel); }
+body { margin: 0; background: var(--panel); color: var(--text); font: 400 15px/1.5 var(--ui); }
+h1, h2, h3, h4 { font-weight: 600; margin: 0; line-height: 1.2; }
+button, input, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+code, pre { font-family: var(--code); font-size: 13px; }
+[hidden] { display: none !important; }
+
+/* top bar */
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; padding: 14px 24px; border-bottom: 1px solid var(--rule); }
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand h1 { font-size: 26px; font-weight: 600; letter-spacing: .01em; }
+.duty { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--muted); }
+.duty code { color: var(--text); }
+.tonight { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 0 0 0 auto; }
+.tonight div { display: flex; flex-direction: column-reverse; }
+.tonight dt { font-size: 13px; color: var(--muted); }
+.tonight dd { margin: 0; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.kill { background: var(--red); color: #1E1414; border: 0; border-radius: 6px; padding: 10px 18px; font-weight: 700; cursor: pointer; }
+.kill:hover { filter: brightness(1.08); }
+.kill:disabled { background: var(--panel-3); color: var(--muted); cursor: default; }
+.banner { margin: 0; padding: 12px 24px; background: #3A2523; border-bottom: 1px solid var(--red); }
+
+/* lamps */
+.lamp { display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: var(--lamp-off); flex: none; }
+.lamp.ok { background: var(--green); box-shadow: 0 0 8px #79C79A66; }
+.lamp.live { background: var(--amber); box-shadow: 0 0 10px #F0B44C88; animation: pulse 1.2s ease-in-out infinite; }
+.lamp.warn { background: var(--amber); }
+.lamp.stop { background: var(--red); box-shadow: 0 0 8px #E8635A66; }
+@keyframes pulse { 50% { opacity: .45; } }
+
+/* the line: the one bold element */
+.line { padding: 18px 24px 8px; border-bottom: 1px solid var(--rule); }
+.line-head { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+.line-head h2 { font-size: 19px; }
+.line-head p { margin: 0; color: var(--muted); }
+.line-scroll { overflow-x: auto; margin-top: 6px; }
+#line { display: block; width: 100%; min-width: 880px; height: auto; }
+.trk { fill: none; stroke: var(--track-dim); stroke-width: 6; stroke-linejoin: round; transition: stroke .4s; }
+.trk.lit { stroke: var(--track); }
+.trk.back { stroke-width: 3; stroke-dasharray: 3 9; stroke-linecap: round; }
+.trk-note { fill: var(--muted); font: 13px var(--ui-narrow); }
+.st { cursor: pointer; }
+.st rect { fill: var(--panel-2); stroke: var(--rule); stroke-width: 1.5; transition: stroke .3s; }
+.st:hover rect, .st.picked rect { stroke: var(--track); }
+.st:focus-visible { outline: none; }
+.st:focus-visible rect { stroke: var(--amber); stroke-width: 2.5; }
+.st .name { fill: var(--text); font: 600 16px var(--ui-narrow); }
+.st .count { fill: var(--muted); font: 14px var(--ui-narrow); font-variant-numeric: tabular-nums; }
+.st circle { fill: var(--lamp-off); transition: fill .3s; }
+.st.ok circle { fill: var(--green); }
+.st.live circle { fill: var(--amber); animation: pulse 1.2s ease-in-out infinite; }
+.st.stop circle { fill: var(--red); }
+.st.live rect { stroke: var(--amber); }
+#train { transition: transform .7s cubic-bezier(.4,.1,.2,1); }
+#train circle { fill: var(--amber); stroke: var(--panel); stroke-width: 3; }
+.station-info { min-height: 48px; margin: 4px 0 8px; max-width: 78ch; }
+.station-info h3 { display: inline; font-size: 16px; margin-right: 8px; }
+.station-info p { display: inline; margin: 0; color: var(--muted); }
+.station-info strong { color: var(--text); font-weight: 600; }
+
+/* desk below the line */
+.desk { display: grid; grid-template-columns: minmax(280px, 360px) 1fr; min-height: 60vh; }
+.side { border-right: 1px solid var(--rule); padding: 18px 20px 28px; display: flex; flex-direction: column; gap: 26px; }
+.side h2 { font-size: 17px; margin-bottom: 8px; }
+.runs, .feed { list-style: none; margin: 0; padding: 0; }
+.runs li button { width: 100%; text-align: left; background: none; border: 0; border-left: 3px solid transparent; padding: 9px 10px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; cursor: pointer; border-radius: 0 4px 4px 0; }
+.runs li button:hover { background: var(--panel-2); }
+.runs li button[aria-current="true"] { background: var(--panel-2); border-left-color: var(--amber); }
+.runs .lamp { margin-top: 6px; }
+.runs .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.runs .m { grid-column: 2; font-size: 13px; color: var(--muted); display: flex; gap: 12px; flex-wrap: wrap; }
+.queue { font-size: 14px; color: var(--muted); margin: 8px 0 0; }
+.show-all { background: none; border: 0; padding: 6px 10px; color: var(--track); text-decoration: underline; cursor: pointer; font-size: 14px; }
+.swipe { display: none; margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+.feed li { display: grid; grid-template-columns: 62px 1fr; gap: 8px; font-size: 14px; padding: 4px 0; border-bottom: 1px solid #2B3B3A; }
+.feed time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.empty { color: var(--muted); margin: 0; }
+.empty code { color: var(--text); }
+
+form.handover { display: grid; gap: 8px; }
+form.handover label { font-size: 14px; color: var(--muted); }
+form.handover input, form.handover textarea { width: 100%; background: var(--panel-2); border: 1px solid var(--rule); border-radius: 4px; padding: 8px 10px; }
+form.handover textarea { min-height: 96px; resize: vertical; }
+form.handover button { justify-self: start; background: var(--track); color: var(--panel); border: 0; border-radius: 6px; padding: 9px 16px; font-weight: 600; cursor: pointer; }
+.form-msg { margin: 0; font-size: 14px; min-height: 1.5em; }
+.form-msg.err { color: var(--red); }
+
+/* selected run */
+.run { padding: 18px 28px 40px; min-width: 0; }
+.run-head h2 { font-size: 22px; max-width: 60ch; }
+.run-meta { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 8px 0 14px; color: var(--muted); font-size: 14px; }
+.run-meta .state { display: inline-flex; align-items: center; gap: 7px; color: var(--text); font-weight: 600; }
+.gauges { display: flex; gap: 28px; flex-wrap: wrap; margin-bottom: 16px; }
+.gauge { width: 220px; font-size: 13px; color: var(--muted); }
+.gauge .bar-o { height: 6px; background: var(--panel-3); border-radius: 3px; margin-top: 4px; overflow: hidden; }
+.gauge .bar-i { height: 100%; background: var(--track); transition: width .5s; }
+.gauge.hot .bar-i { background: var(--amber); }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--rule); margin-bottom: 14px; }
+.tabs button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 8px 14px; cursor: pointer; color: var(--muted); font-weight: 600; }
+.tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--amber); }
+.filter { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); margin-bottom: 10px; }
+
+.steps { list-style: none; margin: 0; padding: 0; }
+.steps > li { display: grid; grid-template-columns: 44px 1fr; gap: 12px; padding: 12px 0; border-bottom: 1px solid #2B3B3A; }
+.steps .n { font: 600 20px var(--ui-narrow); color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.steps .why { margin: 0 0 6px; color: var(--muted); max-width: 76ch; }
+.steps .why.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.steps .more { background: none; border: 0; color: var(--track); padding: 0; cursor: pointer; font-size: 13px; text-decoration: underline; }
+.act { display: flex; align-items: center; gap: 9px; font-weight: 600; margin: 4px 0; }
+.act .res { font-weight: 400; color: var(--muted); }
+.blocked { margin: 6px 0 0; padding: 8px 12px; border-left: 3px solid var(--red); background: #33262A; max-width: 76ch; }
+.blocked strong { color: var(--red); }
+.note { margin: 4px 0; color: var(--muted); }
+.note.good { color: var(--green); }
+.note.bad { color: var(--red); }
+details { margin: 6px 0; }
+details summary { cursor: pointer; color: var(--track); font-size: 14px; }
+pre { background: #18211F; border: 1px solid var(--rule); border-radius: 4px; padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; margin: 6px 0; max-width: 100%; }
+.diff .add { color: var(--green); } .diff .del { color: var(--red); } .diff .hunk { color: var(--amber); }
+
+.doc { max-width: 78ch; margin-bottom: 26px; }
+.doc > h3 { font-size: 15px; color: var(--muted); font-weight: 600; margin-bottom: 8px; }
+.doc .md h3, .doc .md h4, .doc .md h5 { margin: 14px 0 6px; font-size: 18px; }
+.doc .md p { margin: 0 0 10px; }
+.doc .md ul { margin: 0 0 10px; padding-left: 22px; }
+.doc .md code { background: var(--panel-3); padding: 1px 5px; border-radius: 3px; }
+.verify { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--rule); border-radius: 6px; margin-bottom: 18px; max-width: 78ch; }
+
+@media (max-width: 860px) {
+  .desk { grid-template-columns: 1fr; }
+  .side { border-right: 0; border-bottom: 1px solid var(--rule); }
+  .bar, .line, .run { padding-left: 16px; padding-right: 16px; }
+  .tonight { margin-left: 0; }
+  .swipe { display: block; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lamp.live, .st.live circle { animation: none; }
+  #train, .trk, .gauge .bar-i { transition: none; }
+}
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><span class="lamp ok" aria-hidden="true"></span><h1>Nightshift</h1></div>
+  <p class="duty" id="duty"><span class="lamp" id="duty-lamp"></span><span id="duty-text">Connecting to the watcher…</span></p>
+  <dl class="tonight" id="tonight" aria-label="Today so far"></dl>
+  <button class="kill" id="stop" type="button">Stop everything</button>
+</header>
+<p class="banner" id="banner" role="alert" hidden></p>
+
+<section class="line" aria-labelledby="line-title">
+  <div class="line-head">
+    <h2 id="line-title">The line</h2>
+    <p id="line-sub">Every event travels left to right. Lamps show where the selected run has been.</p>
+  </div>
+  <div class="line-scroll">
+    <svg id="line" viewBox="0 0 1240 262" role="group" aria-label="Workflow stations"></svg>
+  </div>
+  <p class="swipe">Swipe sideways to see the whole line.</p>
+  <div class="station-info" id="station-info" aria-live="polite"><p>Select a station to see what happens there.</p></div>
+</section>
+
+<main class="desk">
+  <aside class="side">
+    <section aria-labelledby="log-title">
+      <h2 id="log-title">Shift log</h2>
+      <ol class="runs" id="runs"></ol>
+      <p class="queue" id="queue"></p>
+    </section>
+    <section aria-labelledby="watch-title">
+      <h2 id="watch-title">Repo watch</h2>
+      <ol class="feed" id="feed"></ol>
+    </section>
+    <section aria-labelledby="hand-title">
+      <h2 id="hand-title">Hand over an issue</h2>
+      <form class="handover" id="handover">
+        <label for="i-title">Title</label>
+        <input id="i-title" name="title" required minlength="3" maxlength="200" placeholder="Checkout charges full price for 10 mugs">
+        <label for="i-body">What happened</label>
+        <textarea id="i-body" name="body" required minlength="10" maxlength="20000" placeholder="I ordered 10 mugs and paid $100. The site says 10 or more get 10% off."></textarea>
+        <button type="submit">Hand over issue</button>
+        <p class="form-msg" id="form-msg" aria-live="polite"></p>
+      </form>
+    </section>
+  </aside>
+
+  <section class="run" id="run" aria-labelledby="run-title">
+    <p class="empty" id="run-empty">Nothing has run yet. Start the watcher with <code>python -m nightshift watch</code>, or hand over an issue.</p>
+    <div id="run-body" hidden>
+      <div class="run-head"><h2 id="run-title"></h2></div>
+      <div class="run-meta" id="run-meta"></div>
+      <div class="gauges" id="gauges"></div>
+      <div class="tabs" role="tablist" aria-label="Run views">
+        <button role="tab" id="tab-steps" aria-selected="true" aria-controls="panel" data-tab="steps">Steps</button>
+        <button role="tab" id="tab-result" aria-selected="false" aria-controls="panel" data-tab="result">Result</button>
+        <button role="tab" id="tab-raw" aria-selected="false" aria-controls="panel" data-tab="raw">Audit trail</button>
+      </div>
+      <div id="panel" role="tabpanel"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const money = n => "$" + Number(n || 0).toFixed(2);
+const hhmm = t => (t || "").slice(11, 16);
+
+const TYPE = { ci_failure: "CI failure", pull_request: "Pull request", issue: "Issue" };
+const OUTCOME = { fix_proposed: "Fix proposed", "report:review": "Review posted", "report:triage": "Triage posted",
+  "report:diagnosis": "Diagnosis posted", escalated: "Needs you", killed: "Stopped", backend_error: "Model unavailable", running: "Working" };
+const lampFor = s => s === "running" ? "live" : s === "escalated" ? "warn" : (s === "killed" || s === "backend_error") ? "stop" : "ok";
+const DOCS = { "pull_request.md": "Pull request", "fix.patch": "The fix", "review.md": "Review", "triage.md": "Triage",
+  "diagnosis.md": "Diagnosis", "escalation.md": "Note to a human", "verification_failed.md": "Verification failed" };
+
+/* ---------- the line ---------- */
+const H = 44;
+const ST = {
+  repo:   { x: 20,  y: 30,  w: 160, name: "Repo watch", about: "Runs your tests on every new commit and notices new branches. Nobody writes these events by hand." },
+  inbox:  { x: 20,  y: 182, w: 160, name: "Inbox", about: "Issues and webhooks arrive here as files, like the form on this page writes." },
+  queue:  { x: 240, y: 106, w: 130, name: "Queue", about: "Every event is saved to disk before it runs, so a crash or a stop never loses one." },
+  agent:  { x: 420, y: 106, w: 130, name: "Agent", about: "Claude reads the evidence and picks one action at a time. It works in a throwaway copy of the repo." },
+  tools:  { x: 600, y: 106, w: 130, name: "Tools", about: "Read, search, edit, run the tests. There is no shell and no network tool to misuse." },
+  guard:  { x: 780, y: 106, w: 120, name: "Guard", about: "Code that checks every action: no editing tests, no secrets out, no fix without passing tests, never main." },
+  fix:    { x: 935, y: 14,  w: 132, name: "Fix branch", about: "Committed to a nightshift/ branch only after the tests pass on that exact code. Your checkout is untouched." },
+  report: { x: 935, y: 106, w: 132, name: "Report", about: "A CI diagnosis, a pull-request review or an issue triage, posted to the outbox." },
+  human:  { x: 935, y: 198, w: 132, name: "Needs you", about: "When it cannot be sure, or a budget runs out, it stops and writes down what it found." },
+  verify: { x: 1095, y: 14, w: 125, name: "Re-test", about: "The fix branch is tested again in a clean checkout. If that fails, it is marked do-not-merge." },
+};
+const mid = k => [ST[k].x + ST[k].w / 2, ST[k].y + H / 2];
+const R = k => ST[k].x + ST[k].w, L = k => ST[k].x, CY = k => ST[k].y + H / 2;
+const TRACKS = {
+  "repo-queue":   `M${R("repo")} ${CY("repo")} H210 V${CY("queue")} H${L("queue")}`,
+  "inbox-queue":  `M${R("inbox")} ${CY("inbox")} H210 V${CY("queue")}`,
+  "queue-agent":  `M${R("queue")} ${CY("queue")} H${L("agent")}`,
+  "agent-tools":  `M${R("agent")} ${CY("agent")} H${L("tools")}`,
+  "tools-guard":  `M${R("tools")} ${CY("tools")} H${L("guard")}`,
+  "guard-fix":    `M${R("guard")} ${CY("guard")} H920 V${CY("fix")} H${L("fix")}`,
+  "guard-report": `M${R("guard")} ${CY("guard")} H${L("report")}`,
+  "guard-human":  `M${R("guard")} ${CY("guard")} H920 V${CY("human")} H${L("human")}`,
+  "fix-verify":   `M${R("fix")} ${CY("fix")} H${L("verify")}`,
+  "back":         `M${ST.guard.x + 60} ${ST.guard.y} V72 H${ST.agent.x + 65} V${ST.agent.y}`,
+};
+
+function drawLine() {
+  const svg = $("line");
+  let html = "";
+  for (const [id, d] of Object.entries(TRACKS)) html += `<path class="trk${id === "back" ? " back" : ""}" id="trk-${id}" d="${d}"/>`;
+  html += `<text class="trk-note" x="${ST.agent.x + 80}" y="66">each result goes back to the agent</text>`;
+  for (const [k, s] of Object.entries(ST)) {
+    html += `<g class="st" id="st-${k}" data-st="${k}" tabindex="0" role="button" aria-label="${esc(s.name)}">
+      <rect x="${s.x}" y="${s.y}" width="${s.w}" height="${H}" rx="4"/>
+      <circle cx="${s.x + 18}" cy="${s.y + H / 2}" r="7"/>
+      <text class="name" x="${s.x + 33}" y="${s.y + 28}">${esc(s.name)}</text>
+      <text class="count" id="cnt-${k}" x="${s.x + s.w - 10}" y="${s.y + 28}" text-anchor="end"></text></g>`;
+  }
+  html += `<g id="train" style="display:none"><circle r="8" cx="0" cy="0"/></g>`;
+  svg.innerHTML = html;
+  svg.querySelectorAll(".st").forEach(g => {
+    g.addEventListener("click", () => pickStation(g.dataset.st));
+    g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pickStation(g.dataset.st); } });
+  });
+}
+
+let picked = null;
+function pickStation(k) {
+  picked = picked === k ? null : k;
+  document.querySelectorAll(".st").forEach(g => g.classList.toggle("picked", g.dataset.st === picked));
+  renderStationInfo();
+}
+function stationCounts() {
+  const today = todaysRuns(), c = {};
+  c.repo = today.filter(r => /^(sentinel|branch):/.test(r.source || "")).length;
+  c.inbox = today.length - c.repo;
+  c.queue = (S.pending || []).length;
+  c.agent = today.reduce((a, r) => a + (r.step || 0), 0);
+  c.tools = today.reduce((a, r) => a + (r.tools || 0), 0);
+  c.guard = today.reduce((a, r) => a + (r.blocks || 0), 0);
+  c.fix = today.filter(r => r.state === "fix_proposed").length;
+  c.report = today.filter(r => (r.state || "").startsWith("report:")).length;
+  c.human = today.filter(r => r.state === "escalated").length;
+  c.verify = today.filter(r => r.verified === true).length;
+  return c;
+}
+const COUNT_WORDS = { repo: n => `${n} event${n === 1 ? "" : "s"} found today`, inbox: n => `${n} event${n === 1 ? "" : "s"} today`,
+  queue: n => n ? `${n} waiting now` : "nothing waiting", agent: n => `${n} decisions today`, tools: n => `${n} actions today`,
+  guard: n => `${n} action${n === 1 ? "" : "s"} blocked today`, fix: n => `${n} fix${n === 1 ? "" : "es"} today`,
+  report: n => `${n} report${n === 1 ? "" : "s"} today`, human: n => `${n} handed over today`, verify: n => `${n} passed today` };
+function renderStationInfo() {
+  const box = $("station-info");
+  if (!picked) { box.innerHTML = "<p>Select a station to see what happens there.</p>"; return; }
+  const s = ST[picked], n = stationCounts()[picked];
+  box.innerHTML = `<h3>${esc(s.name)}</h3><p>${esc(s.about)} <strong>${esc(COUNT_WORDS[picked](n))}.</strong></p>`;
+}
+
+/* where the selected run has been, from its trace */
+function journey(sum, recs) {
+  const st = {}, lit = new Set();
+  const src = /^(sentinel|branch):/.test(sum.source || "") ? "repo" : "inbox";
+  st[src] = "ok"; st.queue = "ok"; lit.add(src + "-queue");
+  const has = k => recs.some(r => r.kind === k);
+  if (has("model") || has("run_start")) { st.agent = "ok"; lit.add("queue-agent"); }
+  if (has("tool_call")) { st.tools = "ok"; st.guard = "ok"; lit.add("agent-tools"); lit.add("tools-guard"); lit.add("back"); }
+  const lastGuard = [...recs].reverse().find(r => r.kind === "guard_block" || r.kind === "tool_result");
+  if (lastGuard && lastGuard.kind === "guard_block") st.guard = "stop";
+  const out = sum.state;
+  if (out === "fix_proposed") { st.fix = "ok"; lit.add("guard-fix"); }
+  else if (out.startsWith("report:")) { st.report = "ok"; lit.add("guard-report"); }
+  else if (out === "escalated") { st.human = "stop"; lit.add("guard-human"); }
+  if (sum.verified === true) { st.verify = "ok"; lit.add("fix-verify"); }
+  if (sum.verified === false) { st.verify = "stop"; lit.add("fix-verify"); }
+  let here = { fix_proposed: sum.verified === null ? "fix" : "verify", escalated: "human" }[out] || (out.startsWith("report:") ? "report" : null);
+  if (out === "running" || out === "killed" || out === "backend_error") {
+    // where the run was last active: the most recent decision, action or block in its trace
+    const last = [...recs].reverse().find(r => ["model", "tool_call", "tool_result", "guard_block", "cancelled"].includes(r.kind));
+    const k = last && last.kind;
+    here = k === "guard_block" ? "guard" : (k === "tool_call" || k === "tool_result" || k === "cancelled") ? "tools" : "agent";
+    st[here] = out === "running" ? "live" : "stop";
+  }
+  return { st, lit, here };
+}
+function paintLine(sum, recs) {
+  const j = sum ? journey(sum, recs) : { st: {}, lit: new Set(), here: null };
+  for (const k of Object.keys(ST)) $("st-" + k).setAttribute("class", "st " + (j.st[k] || "") + (k === picked ? " picked" : ""));
+  for (const id of Object.keys(TRACKS)) $("trk-" + id).classList.toggle("lit", j.lit.has(id));
+  const train = $("train");
+  if (j.here) {
+    const [x] = mid(j.here), first = train.style.display === "none";
+    if (first) train.style.transition = "none";  // appear in place; only moves between stations animate
+    train.setAttribute("transform", `translate(${x} ${ST[j.here].y - 2})`);
+    train.style.display = "";
+    if (first) { train.getBoundingClientRect(); train.style.transition = ""; }
+  } else train.style.display = "none";
+  const c = stationCounts();
+  for (const k of Object.keys(ST)) $("cnt-" + k).textContent = c[k] || "";
+}
+
+/* ---------- state ---------- */
+let S = { runs: [], pending: [] }, selected = null, pinned = false, detail = null, tab = "steps", onlyProblems = false, showAll = false;
+const open = new Set();
+
+function todaysRuns() {
+  const d = new Date(), day = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+  return (S.runs || []).filter(r => r.id.startsWith(day));
+}
+
+function renderTop() {
+  const w = S.watcher || {};
+  let lamp = "", text;
+  if (S.killed) { lamp = "stop"; text = "Stopped by the kill switch"; }
+  else if (w.alive) { lamp = "ok"; text = `On duty, watching <code>${esc((w.repos || []).join(", ") || "the inbox")}</code>`; }
+  else text = "Off duty. Start it with <code>python -m nightshift watch</code>";
+  $("duty-lamp").className = "lamp " + lamp;
+  $("duty-text").innerHTML = text;
+  const t = todaysRuns();
+  const items = [["Runs today", t.length], ["Fixes", t.filter(r => r.state === "fix_proposed").length],
+    ["Reports", t.filter(r => (r.state || "").startsWith("report:")).length], ["Need you", t.filter(r => r.state === "escalated").length],
+    ["Spent", money(t.reduce((a, r) => a + (r.cost || 0), 0))]];
+  $("tonight").innerHTML = items.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
+  const stop = $("stop");
+  stop.disabled = !!S.killed; stop.textContent = S.killed ? "Stopped" : "Stop everything";
+  const b = $("banner");
+  b.hidden = !S.killed;
+  if (S.killed) b.innerHTML = `Everything stopped (${esc(S.stop_reason || "")}). Work in progress was cancelled, not finished. Run <code>python -m nightshift watch</code> to resume.`;
+}
+
+function renderRuns() {
+  const list = $("runs");
+  const shown = showAll ? S.runs : S.runs.slice(0, 10);
+  if (!S.runs.length) { list.innerHTML = `<li class="empty">No runs yet.</li>`; }
+  else list.innerHTML = shown.map(r => `<li><button type="button" data-id="${esc(r.id)}" aria-current="${r.id === selected}">
+      <span class="lamp ${lampFor(r.state)}" aria-hidden="true"></span><span class="t">${esc(r.title)}</span>
+      <span class="m"><span>${esc(TYPE[r.type] || r.type || "")}</span><span>${esc(OUTCOME[r.state] || r.state)}</span>
+      <span>${hhmm(r.started)}</span><span>${money(r.cost)}</span></span></button></li>`).join("")
+    + (S.runs.length > 10 ? `<li><button class="show-all" type="button" id="show-all">${showAll ? "Show the latest 10" : `Show all ${S.runs.length} runs`}</button></li>` : "");
+  const p = S.pending || [];
+  $("queue").textContent = p.length ? `${p.length} waiting in the queue: ${p.map(e => e.title).join("; ")}` : "";
+  const feed = (S.sentinel || []).slice().reverse();
+  $("feed").innerHTML = feed.length ? feed.map(r => `<li><time>${esc((r.t || "").slice(11, 19))}</time><span>${esc(feedText(r))}</span></li>`).join("")
+    : `<li class="empty">Nothing yet. The watcher checks the repo every few seconds.</li>`;
+}
+function feedText(r) {
+  switch (r.kind) {
+    case "base_tested": return `Ran the tests at ${r.commit}: ${r.exit_code === 0 ? "passing" : "failing"}`;
+    case "ci_failure_detected": return "Tests fail, so a CI-failure run was queued";
+    case "branch_detected": return `New branch ${r.branch}, so a review was queued`;
+    case "duplicate_skipped": return `Same failure already has a fix open (${r.open_fix}), skipped`;
+    default: return r.kind.replace(/_/g, " ");
+  }
+}
+
+/* ---------- selected run ---------- */
+function actionText(c) {
+  const i = c.input || {};
+  switch (c.tool) {
+    case "read_event": return i.offset ? `Read more of the event` : "Read the event";
+    case "list_files": return `Listed files in ${i.path || "."}`;
+    case "read_file": return `Read ${i.path}` + (i.start_line ? ` lines ${i.start_line}–${i.end_line || "end"}` : "");
+    case "search": return `Searched for ${i.pattern}`;
+    case "edit_file": return `Edited ${i.path}`;
+    case "run_tests": return "Ran the tests";
+    case "propose_fix": return `Proposed a fix: ${i.title}`;
+    case "post_report": return `Posted a ${i.kind}: ${i.title}`;
+    case "escalate": return `Handed to a human: ${i.reason}`;
+    default: return c.tool;
+  }
+}
+function resultText(tool, out) {
+  if (tool === "run_tests") { const m = out.match(/\d+ (?:failed|passed)[^\n<]*/); return (out.includes("PASSED") ? "passed" : "failed") + (m ? `, ${m[0].trim()}` : ""); }
+  const first = out.replace(/<\/?untrusted[^>]*>/g, "").trim().split("\n")[0];
+  return first.length > 90 ? first.slice(0, 90) + "…" : first;
+}
+function reasoning(r) {
+  if (r.thinking) return r.thinking;
+  const m = (r.text || "").match(/"notes"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+  if (m) { try { return JSON.parse(`"${m[1]}"`); } catch { return m[1]; } }
+  return r.text || "";
+}
+function diffHtml(text) {
+  return text.split("\n").map(l => `<span class="${l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : l.startsWith("@@") ? "hunk" : ""}">${esc(l)}</span>`).join("\n");
+}
+function md(src) {
+  const inline = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|\s)_([^_\s][^_]*?)_(?=\s|$|[.,;:])/g, "$1<em>$2</em>");
+  let html = "", code = null, lang = "", list = false;
+  const close = () => { if (list) { html += "</ul>"; list = false; } };
+  for (const l of src.split("\n")) {
+    if (l.startsWith("```")) {
+      if (code) { html += `<pre class="${lang === "diff" ? "diff" : ""}">${lang === "diff" ? diffHtml(code.join("\n")) : esc(code.join("\n"))}</pre>`; code = null; }
+      else { close(); code = []; lang = l.slice(3).trim(); }
+      continue;
+    }
+    if (code) { code.push(l); continue; }
+    const h = l.match(/^(#{1,3})\s+(.*)/);
+    if (h) { close(); html += `<h${h[1].length + 2}>${inline(h[2])}</h${h[1].length + 2}>`; continue; }
+    const li = l.match(/^\s*(?:[-*]|\d+\.)\s+(.*)/);
+    if (li) { if (!list) { html += "<ul>"; list = true; } html += `<li>${inline(li[1])}</li>`; continue; }
+    if (!l.trim()) { close(); continue; }
+    close(); html += `<p>${inline(l)}</p>`;
+  }
+  close();
+  if (code) html += `<pre>${esc(code.join("\n"))}</pre>`;
+  return html;
+}
+
+function stepsHtml(recs) {
+  const groups = new Map();
+  for (const r of recs) { if (!groups.has(r.step)) groups.set(r.step, []); groups.get(r.step).push(r); }
+  let html = "";
+  for (const [n, rs] of groups) {
+    const problem = rs.some(r => ["guard_block", "tool_error", "cancelled", "killed", "backend_error", "no_outcome", "budget_stop"].includes(r.kind));
+    if (onlyProblems && !problem) continue;
+    let body = "";
+    for (const [i, r] of rs.entries()) {
+      const key = `${detail.summary.id}:${n}:${i}`;
+      if (r.kind === "run_start") {
+        const e = r.event || {};
+        const kind = { ci_failure: "a CI failure", pull_request: "a pull request", issue: "an issue" }[e.type] || "an event";
+        body += `<p class="note">Picked up ${esc(kind)} from ${/^(sentinel|branch):/.test(e.source || "") ? "repo watch" : "the inbox"}, using ${esc(r.backend)} (${esc(r.model)}). Budget: ${r.max_steps} steps, ${money(r.max_cost_usd)}.</p>`;
+      } else if (r.kind === "model") {
+        const why = reasoning(r);
+        if (why) body += `<p class="why clamp" id="why-${esc(key)}">${esc(why)}</p>` + (why.length > 260 ? `<button class="more" type="button" data-why="why-${esc(key)}">Show all</button>` : "");
+      } else if (r.kind === "tool_call") {
+        const res = rs.slice(i + 1).find(x => x.tool === r.tool && (x.kind === "tool_result" || x.kind === "guard_block" || x.kind === "tool_error"));
+        const lamp = !res ? "live" : res.kind === "tool_result" ? "ok" : "stop";
+        body += `<div class="act"><span class="lamp ${lamp}" aria-hidden="true"></span>${esc(actionText(r))}` +
+          (res && res.kind === "tool_result" ? ` <span class="res">${esc(resultText(r.tool, res.output || ""))}</span>` : "") + `</div>`;
+        if (r.tool === "edit_file") body += `<pre class="diff">${diffHtml((r.input.old_text || "").split("\n").map(l => "-" + l).join("\n") + "\n" + (r.input.new_text || "").split("\n").map(l => "+" + l).join("\n"))}</pre>`;
+        if (res && res.kind === "tool_result" && ["run_tests", "read_file", "search", "read_event", "list_files"].includes(r.tool))
+          body += `<details data-key="${esc(key)}"${open.has(key) ? " open" : ""}><summary>Show output</summary><pre>${esc(res.output)}</pre></details>`;
+      } else if (r.kind === "guard_block") {
+        body += `<p class="blocked"><strong>Blocked by the guard.</strong> ${esc(r.reason)}</p>`;
+      } else if (r.kind === "tool_error") {
+        body += `<p class="blocked"><strong>Action failed.</strong> ${esc(r.error)}</p>`;
+      } else if (r.kind === "cancelled") {
+        body += `<p class="blocked"><strong>Cancelled by the kill switch</strong> before it ran: ${esc(actionText(r))}</p>`;
+      } else if (r.kind === "skipped") {
+        body += `<p class="note">Skipped ${esc(r.tool)}: the run already had its outcome.</p>`;
+      } else if (r.kind === "killed") {
+        body += `<p class="note bad">Stopped by the kill switch (${esc(r.reason)}).</p>`;
+      } else if (r.kind === "budget_stop" || r.kind === "no_outcome") {
+        body += `<p class="note bad">Stopped without a result (${esc(r.reason)}), so it was handed to a human.</p>`;
+      } else if (r.kind === "backend_error") {
+        body += `<p class="note bad">The model was unavailable: ${esc(r.error)}</p>`;
+      } else if (r.kind === "run_end") {
+        body += `<p class="note ${lampFor(r.outcome) === "ok" ? "good" : ""}">Finished: ${esc(OUTCOME[r.outcome] || r.outcome)}${r.branch ? ` on branch <code>${esc(r.branch)}</code>` : ""}. ${r.steps} steps, ${money(r.total_cost_usd)}.</p>`;
+      } else if (r.kind === "independent_verification") {
+        body += `<p class="note ${r.passed ? "good" : "bad"}">Re-tested the branch in a clean checkout: ${r.passed ? "passed" : "failed, so it is marked do-not-merge"}.</p>`;
+      }
+    }
+    if (body) html += `<li><div class="n">${n || ""}</div><div>${body}</div></li>`;
+  }
+  return html ? `<ol class="steps">${html}</ol>` : `<p class="empty">${onlyProblems ? "No problems in this run." : "Waiting for the first step…"}</p>`;
+}
+
+function resultHtml() {
+  const s = detail.summary, files = detail.outbox || {};
+  let html = "";
+  if (s.verified !== null && s.verified !== undefined)
+    html += `<div class="verify"><span class="lamp ${s.verified ? "ok" : "stop"}" aria-hidden="true"></span>${s.verified
+      ? "The fix branch passed the tests again in a clean checkout." : "The fix branch failed in a clean checkout. Do not merge it."}</div>`;
+  // the pull request already contains the diff, so the raw patch is only shown on its own
+  const names = Object.keys(files).filter(n => !(n === "fix.patch" && files["pull_request.md"]));
+  for (const name of names) {
+    const body = name.endsWith(".patch") ? `<pre class="diff">${diffHtml(files[name])}</pre>` : `<div class="md">${md(files[name])}</div>`;
+    html += `<article class="doc"><h3>${esc(DOCS[name] || name)}</h3>${body}</article>`;
+  }
+  return html || `<p class="empty">${s.state === "running" ? "No result yet. It appears here when the run posts it." : "This run left no result in the outbox."}</p>`;
+}
+
+function renderRun() {
+  const has = !!detail;
+  $("run-empty").hidden = has; $("run-body").hidden = !has;
+  paintLine(has ? detail.summary : null, has ? detail.records : []);
+  if (!has) return;
+  const s = detail.summary;
+  $("run-title").textContent = s.title;
+  $("run-meta").innerHTML = `<span class="state"><span class="lamp ${lampFor(s.state)}" aria-hidden="true"></span>${esc(OUTCOME[s.state] || s.state)}</span>
+    <span>${esc(TYPE[s.type] || s.type || "")}</span><span>${esc(s.repo || "")}</span><span>Started ${hhmm(s.started)}</span>
+    <span>${esc(s.backend || "")} ${s.model ? "(" + esc(s.model) + ")" : ""}</span>`;
+  const sp = Math.min(100, 100 * (s.step || 0) / (s.max_steps || 30)), cp = Math.min(100, 100 * (s.cost || 0) / (s.max_cost || 1));
+  $("gauges").innerHTML = `<div class="gauge${sp > 75 ? " hot" : ""}" role="img" aria-label="${s.step} of ${s.max_steps} steps used">Steps ${s.step} of ${s.max_steps}<div class="bar-o"><div class="bar-i" style="width:${sp}%"></div></div></div>
+    <div class="gauge${cp > 75 ? " hot" : ""}" role="img" aria-label="${money(s.cost)} of ${money(s.max_cost)} spent">Spent ${money(s.cost)} of ${money(s.max_cost)}<div class="bar-o"><div class="bar-i" style="width:${cp}%"></div></div></div>`;
+  for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", b.dataset.tab === tab);
+  const panel = $("panel");
+  if (tab === "steps") panel.innerHTML = `<label class="filter"><input type="checkbox" id="only"${onlyProblems ? " checked" : ""}> Show only blocks, errors and stops</label>` + stepsHtml(detail.records);
+  else if (tab === "result") panel.innerHTML = resultHtml();
+  else panel.innerHTML = `<p class="note">Every line the agent logged, in order. In a terminal: <code>python -m nightshift replay ${esc(s.id)}</code></p><pre>${esc(detail.records.map(r => JSON.stringify(r)).join("\n"))}</pre>`;
+}
+
+/* ---------- data ---------- */
+async function getJSON(url, opts) { const r = await fetch(url, opts); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText); return r.json(); }
+
+let lastKey = "";
+async function tick() {
+  try {
+    S = await getJSON("/api/state");
+  } catch { $("duty-text").textContent = "The monitor lost its connection. Is the watcher still running?"; $("duty-lamp").className = "lamp stop"; return; }
+  if (!pinned || !S.runs.some(r => r.id === selected)) {
+    const live = S.runs.find(r => r.state === "running");
+    selected = (live || S.runs[0] || {}).id || null;
+  }
+  renderTop(); renderRuns();
+  const sum = S.runs.find(r => r.id === selected);
+  const key = sum ? `${sum.id}:${sum.step}:${sum.state}:${sum.verified}:${sum.last_kind}` : "";
+  if (key && key !== lastKey) {
+    try { detail = await getJSON("/api/run?id=" + encodeURIComponent(selected)); lastKey = key; } catch { /* next tick */ }
+    renderRun();
+  } else if (!sum) { detail = null; lastKey = ""; renderRun(); }
+  else paintLine(detail.summary, detail.records);
+  if (picked) renderStationInfo();
+}
+
+/* ---------- events ---------- */
+$("runs").addEventListener("click", e => {
+  if (e.target.id === "show-all") { showAll = !showAll; renderRuns(); return; }
+  const b = e.target.closest("button[data-id]"); if (!b) return;
+  selected = b.dataset.id; pinned = true; lastKey = ""; syncHash(); tick();
+});
+document.querySelector(".tabs").addEventListener("click", e => {
+  const b = e.target.closest("button[data-tab]"); if (!b) return; tab = b.dataset.tab; syncHash(); renderRun();
+});
+// a run can be linked to: #run=<id>&tab=result
+function syncHash() { history.replaceState(null, "", selected ? `#run=${encodeURIComponent(selected)}&tab=${tab}` : "#"); }
+{
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get("run")) { selected = h.get("run"); pinned = true; }
+  if (["steps", "result", "raw"].includes(h.get("tab"))) tab = h.get("tab");
+}
+document.querySelector(".tabs").addEventListener("keydown", e => {
+  if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+  const tabs = [...document.querySelectorAll(".tabs button")], i = tabs.findIndex(t => t.dataset.tab === tab);
+  const next = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+  tab = next.dataset.tab; renderRun(); next.focus();
+});
+$("panel").addEventListener("change", e => { if (e.target.id === "only") { onlyProblems = e.target.checked; renderRun(); } });
+$("panel").addEventListener("click", e => {
+  const m = e.target.closest("button.more"); if (!m) return;
+  const p = $(m.dataset.why); const clamped = p.classList.toggle("clamp"); m.textContent = clamped ? "Show all" : "Show less";
+});
+$("panel").addEventListener("toggle", e => { const k = e.target.dataset && e.target.dataset.key; if (k) e.target.open ? open.add(k) : open.delete(k); }, true);
+$("stop").addEventListener("click", async () => {
+  $("stop").disabled = true;
+  try { await getJSON("/api/kill", { method: "POST" }); } catch (err) { alert("Could not stop: " + err.message); }
+  tick();
+});
+$("handover").addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = e.target, msg = $("form-msg");
+  msg.className = "form-msg"; msg.textContent = "Handing over…";
+  try {
+    const r = await getJSON("/api/issue", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: f.title.value, body: f.body.value }) });
+    msg.textContent = r.watcher ? `Issue handed over. Nightshift picks it up within a few seconds.` : `Issue saved to the inbox. Start the watcher to process it.`;
+    f.reset(); pinned = false; tick();
+  } catch (err) { msg.className = "form-msg err"; msg.textContent = err.message; }
+});
+
+drawLine();
+tick();
+setInterval(tick, 1500);
+</script>
+</body>
+</html>

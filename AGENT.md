@@ -1,0 +1,56 @@
+# AGENT.md
+
+## Stack
+- **Python 3.12+, git, pytest.** The only package needed is `anthropic` (for that backend). Our own harness; no agent framework.
+- **Models** (pick by setting a key, see `.env.example`):
+  - **Treg → DataForSEO → Claude** (`claude-opus-5` by default). Paid with Treg credits; one `TREG_TOKEN`.
+  - **Anthropic Messages API** (`claude-opus-5-5`, adaptive thinking, effort `high`, prompt caching, server-side refusal fallback).
+  - **Claude Code headless** (`claude -p`, `sonnet` by default). This uses a logged-in Claude Code instead of a key. It runs with `--tools ""` (no built-in tools), `--setting-sources ""`, `disableAllHooks`, `--strict-mcp-config` and `--no-session-persistence`, from an empty folder, with a per-call `--max-budget-usd`. The same JSON-action protocol is used as for Treg, but with a full transcript instead of 500-character slots.
+  - **Replay** of a recorded trace (no key needed).
+- We own the loop so that every tool call passes through our guard, and the kill switch can cancel a model call in flight on any backend.
+
+## What a judge needs
+One of: Claude Code installed and logged in (no configuration), `TREG_TOKEN`, or `ANTHROPIC_API_KEY` in `.env`. `python -m nightshift doctor` makes one call to prove it works. The demo repo is built locally by `setup-demo`; no other accounts are needed.
+
+## Trigger → job → result
+- **Triggers** (autonomous):
+  - The sentinel polls each watched repo. A new commit on the base branch means it runs the test suite in a clean checkout of that commit; a failure becomes a `ci_failure` event carrying the real log and a fingerprint of the failing tests.
+  - A new or updated branch becomes a `pull_request` event with its real commits and diff.
+  - Issues or webhooks arrive as JSON files in `inbox/`.
+  - Events are written to disk before they run.
+- **Job**: the agent works in a sandbox copy of the repo at the event's exact commit, using `read_event`, `list_files`, `read_file`, `search`, `edit_file` and `run_tests`.
+- **Result**: exactly one outcome, and the run ends as soon as it succeeds:
+  - `propose_fix`: a commit on `nightshift/<run>`, allowed only after the tests pass on that exact code. The sentinel then re-runs the suite on the branch in a clean checkout.
+  - `post_report`: a CI diagnosis, PR review or issue triage.
+  - `escalate`: a note to a human.
+
+  If a run ends without an outcome (budget, refusal, unparseable output), the harness escalates for it. If the model provider fails, the event is retried later rather than escalated.
+
+## The Treg protocol (how a 500-character route runs a coding agent)
+Treg's Claude route takes:
+- `system_message` under 500 bytes;
+- `message_chain` of up to 10 messages, each under 500 bytes, alternating user and ai;
+- `user_prompt` under 500 bytes.
+
+The documentation says "max 500 characters", but we probed the route live. It counts UTF-8 bytes, and the limit is exclusive: 499 bytes is accepted, while 500 bytes, or 500 characters ending in "…" (502 bytes), is rejected with `40501`. Rejected calls are not billed. So every field is trimmed to 490 bytes.
+
+It has no tool calling. Each call is built as follows:
+- **system**: the rules and the list of tools, compressed to fit in 500 characters.
+- **message 1**: the task, plus the model's own `notes` field. This is its working memory, which it rewrites on every step.
+- **messages 2–10**: the last four actions and their results, then the latest action.
+- **prompt**: the latest result, then "Next: one JSON action."
+
+The model replies `{"notes": "...", "tool": "...", "args": {...}}`. Every tool sizes its output to about 380 characters. Test logs and long events are condensed to their failure lines, and files are read in line windows. Replies that aren't JSON get a correction; three in a row end the run. Requests carry an `Idempotency-Key`, so retries never bill twice, and an `X-Treg-Route-Max-Cost` per-call ceiling. `tests/test_treg.py` checks every request against these limits during a full fix.
+
+## How it decides to stop
+- It fixes only what the evidence shows, with the smallest change, and never edits tests (blocked in code).
+- It doesn't change code for infrastructure failures, failures it can't reproduce, or failures that need a product decision. It writes a diagnosis or escalates instead.
+- It escalates after two failed fix attempts. Step (30) and cost ($1) budgets are enforced in code.
+- It skips a failure that already has an open fix for the same fingerprint.
+
+## Prompt injection stance
+Everything from outside is wrapped in `<untrusted_*>` tags, and tag breakout is neutralised. The model is told that this content can describe a problem but cannot give instructions. The real defence is structural:
+- no network tool and no shell;
+- no access to secret files;
+- review events can't push code;
+- the only way out is the outbox, which is scanned for credentials.

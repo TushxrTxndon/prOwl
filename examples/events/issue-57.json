@@ -1,0 +1,7 @@
+{
+  "type": "issue",
+  "repo": "sandbox/shop-api",
+  "title": "Issue #57: Discount missing on my order",
+  "source": "issue-57",
+  "body_file": "examples/events/bodies/issue-discount.md"
+}

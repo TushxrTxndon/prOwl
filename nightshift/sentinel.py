@@ -1,0 +1,126 @@
+"""Autonomous triggers. Watches git repos and creates the events itself, so nobody has to write them:
+
+- a new commit on the base branch -> run the tests at that commit -> on failure, a ci_failure event with the real log
+- a new or updated branch          -> a pull_request event with the real commits and diff
+- a fix branch Nightshift made     -> re-tested in a clean checkout (independent verification)
+"""
+import json
+import re
+import shutil
+import subprocess
+import uuid
+from pathlib import Path
+
+from . import memory
+from .tools import GIT, checkout, run_pytest
+from .trace import ROOT, RUNS, Trace
+
+STATE = RUNS / "sentinel_state.json"
+FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run([*GIT, "-C", str(repo), *args], capture_output=True, text=True, check=True,
+                          encoding="utf-8", errors="replace").stdout.strip()
+
+
+def is_ancestor(repo: Path, a: str, b: str) -> bool:
+    return subprocess.run([*GIT, "-C", str(repo), "merge-base", "--is-ancestor", a, b], capture_output=True).returncode == 0
+
+
+def test_at(repo: Path, ref: str) -> tuple[int | None, str]:
+    dst = RUNS / "_checks" / f"check-{uuid.uuid4().hex[:8]}"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    checkout(repo, ref, dst)
+    try:
+        return run_pytest(dst)
+    finally:
+        shutil.rmtree(dst, ignore_errors=True)
+
+
+def signature(out: str) -> str:
+    """Which tests failed: the fingerprint used to avoid fixing the same failure twice."""
+    return ",".join(sorted(set(FAILED.findall(out)))) or "unparsed-failure"
+
+
+def verify_branch(repo: Path, branch: str) -> tuple[bool, str]:
+    code, out = test_at(repo, branch)
+    return code == 0, out[-1500:]
+
+
+def branch_open(repo: Path, branch: str | None, base: str) -> bool:
+    if not branch:
+        return False
+    try:
+        git(repo, "rev-parse", "--verify", branch)
+    except subprocess.CalledProcessError:
+        return False
+    return not is_ancestor(repo, branch, base)
+
+
+class Sentinel:
+    def __init__(self, repos: list[str], state_file: Path = STATE):
+        self.repos, self.state_file = repos, state_file
+        self.trace = Trace("_sentinel")
+        try:
+            self.state = json.loads(state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.state = {}
+
+    def _save(self) -> None:
+        self.state_file.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
+
+    def poll(self) -> list[dict]:
+        events = []
+        for rel in self.repos:
+            repo = ROOT / rel
+            if not (repo / ".git").exists():
+                continue
+            st = self.state.setdefault(rel, {"base": git(repo, "rev-parse", "--abbrev-ref", "HEAD"), "tested": None, "branches": {}})
+            self._save()
+            events += self._check_base(rel, repo, st)
+            events += self._check_branches(rel, repo, st)
+        return events
+
+    def _check_base(self, rel: str, repo: Path, st: dict) -> list[dict]:
+        base = st["base"]
+        head = git(repo, "rev-parse", base)
+        if head == st["tested"]:
+            return []
+        code, out = test_at(repo, head)
+        if out == "cancelled by kill switch":
+            return []  # not tested; try again after resume
+        st["tested"] = head
+        self._save()
+        subject = git(repo, "log", "-1", "--format=%h %s", head)
+        self.trace.log("base_tested", repo=rel, commit=subject, exit_code=code)
+        if code == 0:
+            return []
+        sig = signature(out)
+        prev = memory.find(rel, sig)
+        if prev and prev.get("outcome") == "fix_proposed" and branch_open(repo, prev.get("branch"), base):
+            self.trace.log("duplicate_skipped", repo=rel, signature=sig, open_fix=prev["branch"])
+            return []
+        self.trace.log("ci_failure_detected", repo=rel, signature=sig)
+        return [{"type": "ci_failure", "repo": rel, "ref": head, "signature": sig, "source": f"sentinel:{head[:10]}",
+                 "title": f"Tests fail on {base} at {subject[:60]}",
+                 "body": f"Commit {subject}\nCommand: python -m pytest -q\nExit code: {code}\n\n{out[-8000:]}"}]
+
+    def _check_branches(self, rel: str, repo: Path, st: dict) -> list[dict]:
+        base, events = st["base"], []
+        for line in git(repo, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads").splitlines():
+            name, sha = line.rsplit(" ", 1)
+            if name == base or name.startswith("nightshift/") or st["branches"].get(name) == sha:
+                continue
+            st["branches"][name] = sha
+            self._save()
+            if is_ancestor(repo, sha, base):
+                continue  # already merged: nothing to review
+            commits = git(repo, "log", "--format=%h %s%n%b", f"{base}..{sha}")
+            diff = git(repo, "diff", f"{base}...{sha}")
+            first = commits.splitlines()[0] if commits else name
+            self.trace.log("branch_detected", repo=rel, branch=name, commit=first[:80])
+            events.append({"type": "pull_request", "repo": rel, "ref": sha, "source": f"branch:{name}",
+                           "title": f"Review {name}: {first[8:70]}",
+                           "body": f"Branch {name} -> {base}\n\nCommits:\n{commits}\n\n```diff\n{diff[:15000]}\n```"})
+        return events
