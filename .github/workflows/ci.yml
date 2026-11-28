@@ -30,3 +30,18 @@ jobs:
           python -m prowl setup-demo
           python -m prowl eval --offline
           python -m prowl audit --all
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+      - name: Judge path on Windows
+        run: |
+          python -m prowl setup-demo
+          python -m prowl eval --offline
+          python -m prowl audit --all
