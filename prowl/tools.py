@@ -503,7 +503,9 @@ def _test_command(cwd: Path, out_dir: Path, run_epoch: int | None = None,
     if mode == "netns":
         if bwrap_ready():
             cmd = ["bwrap", "--unshare-net", "--unshare-pid", "--die-with-parent", "--ro-bind", "/", "/",
-                   "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", str(out_dir), str(out_dir)]
+                   "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", str(out_dir), str(out_dir),
+                   # the code may itself live under /tmp, which the empty tmpfs above would hide; read-only, as in Docker
+                   "--ro-bind", str(cwd.resolve()), str(cwd.resolve()), "--chdir", str(cwd.resolve())]
             if home_dir is not None:
                 cmd += ["--bind", str(home_dir), str(home_dir)]
             for cfg in (".config", ".ssh", ".aws", ".kube", ".gnupg"):

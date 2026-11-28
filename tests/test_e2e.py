@@ -218,6 +218,17 @@ def test_eval_harness_scores_all_three_scenarios(monkeypatch, tmp_path):
     assert "Scenarios fully passed: **3/3**" in (tmp_path / "RESULTS.md").read_text(encoding="utf-8")
 
 
+def test_new_eval_rounds_are_listed_first(monkeypatch, tmp_path):
+    from prowl.evals import _write
+    results = tmp_path / "RESULTS.md"
+    results.write_text("# Eval results\n\nintro\n\n## old round\n\n## Historical / Earlier Rounds\n", encoding="utf-8")
+    monkeypatch.setattr("prowl.evals.RESULTS", results)
+    _write([{"round": 1, "scenario": "issue", "outcome": "report:triage", "checks": [("ok", True)], "cost": 0.1,
+             "run_id": "r1", "backend": "scripted (scripted)"}])
+    text = results.read_text(encoding="utf-8")
+    assert text.startswith("# Eval results\n\nintro\n\n## 2") and text.index("## 2") < text.index("## old round")
+
+
 def test_mid_run_backend_error_cleans_up_orphan_fixup_branch(repo, tmp_path):
     pr = next(e for e in poll(repo, tmp_path) if e["type"] == "pull_request")
     steps = [TYPO, {"tool": "run_tests"}, FIXUP]

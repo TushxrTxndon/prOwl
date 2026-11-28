@@ -95,6 +95,7 @@ def test_auto_picks_the_strongest_sandbox(monkeypatch):
     for docker, netns, want in ((True, True, "docker"), (False, True, "netns"), (False, False, "host")):
         monkeypatch.setattr(t, "docker_ready", lambda d=docker: d)
         monkeypatch.setattr(t, "netns_ready", lambda n=netns: n)
+        monkeypatch.setattr(t, "bwrap_ready", lambda: False)  # bwrap also counts as netns; a CI runner may have it
         assert sandbox() == want
 
 
@@ -102,6 +103,7 @@ def test_a_named_sandbox_that_is_missing_never_falls_back_to_the_host(tmp_path, 
     import prowl.tools as t
     monkeypatch.setenv("PROWL_SANDBOX", "netns")
     monkeypatch.setattr(t, "netns_ready", lambda: False)
+    monkeypatch.setattr(t, "bwrap_ready", lambda: False)
     code, out = run_pytest(tmp_path)
     assert code is None and out.startswith("sandbox unavailable")
 
