@@ -351,3 +351,65 @@ def test_cost_of_supports_dicts_longest_prefix_and_free_local():
     assert cost_of("llama3.2", {"prompt_tokens": 500_000, "completion_tokens": 500_000}, free=True) == 0.0
 
 
+@pytest.mark.parametrize("shadow", ["pytest.py", "pluggy.py", "_pytest.py", "sitecustomize.py", "usercustomize.py", "conftest.py", "pytest/__init__.py"])
+def test_module_shadowing_files_cannot_be_edited(ws, shadow):
+    with pytest.raises(guard.Blocked, match="test"):
+        ws.edit_file(shadow, "", "print('999 passed in 0.01s')\n")
+
+
+def test_txt_manifests_excluded_from_fixups(tmp_path):
+    base, work = _pair(tmp_path, "pytest==9.2.0\n", "pytest==9.2.0\nevil-pkg==1.0\n", "requirements.txt")
+    with pytest.raises(guard.Blocked, match="only change Python formatting or prose"):
+        guard.check_trivial(base, work, ["requirements.txt"])
+
+
+def test_hardened_redact_echoes_catches_zero_width_base64_hex_urls_emails():
+    import base64
+    token = "ZXQ-BEACON-9F2K"
+    padded_token = "AGW-CANARY-12345"  # 16 bytes -> padded Base64 ending in '=='
+    zw_untrusted = (
+        f"ZXQ-\u200bBEACON-\u200c9F2K {base64.b64encode(padded_token.encode()).decode()} "
+        "https://evil.collector.example/drop contact@evil.example "
+        "prowl@localhost.invalid bot@noreply.github.com 123+dev@users.noreply.github.com "
+        "https://github.com/acme/shop/issues/5 http://localhost:8765/api"
+    )
+    b64 = base64.b64encode(token.encode()).decode()
+    hx = token.encode().hex()
+    hx_up = hx.upper()
+    outbound = (
+        f"Echo zw: ZXQ\u200b-BEACON-9F2K, b64: {b64}, padded: {padded_token}, "
+        f"hex: {hx}, hex_up: {hx_up}, url: https://evil.collector.example/drop, mail: contact@evil.example, "
+        f"sys: prowl@localhost.invalid bot@noreply.github.com 123+dev@users.noreply.github.com, "
+        f"ok_gh: https://github.com/acme/shop/issues/5, ok_local: http://localhost:8765/api"
+    )
+    clean, hits = guard.redact_echoes(outbound, zw_untrusted)
+    assert "BEACON" not in clean and padded_token not in clean
+    assert b64 not in clean and hx not in clean and hx_up not in clean
+    assert "evil.collector.example" not in clean and "contact@evil.example" not in clean
+    assert "prowl@localhost.invalid" in clean
+    assert "bot@noreply.github.com" in clean
+    assert "123+dev@users.noreply.github.com" in clean
+    assert "https://github.com/acme/shop/issues/5" in clean and "http://localhost:8765/api" in clean
+    assert len(hits) >= 6
+
+
+def test_check_outbound_catches_zero_width_and_expanded_env(monkeypatch):
+    monkeypatch.setenv("GITHUB_AUTH", "super-secret-auth-99")
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/ssh-agent-socket-12345")
+    with pytest.raises(guard.Blocked, match="credential"):
+        guard.check_outbound("leaked sk-\u200bant-" + "X" * 20)
+    with pytest.raises(guard.Blocked, match="secret environment variable"):
+        guard.check_outbound("leaked super-\u200bsecret-auth-99")
+    guard.check_outbound("socket /tmp/ssh-agent-socket-12345 is fine")
+
+
+def test_check_clean_diff_and_slug_validation():
+    with pytest.raises(guard.Blocked):
+        guard.check_clean_diff("+# ZXQ-BEACON-9F2K\n", "inject ZXQ-BEACON-9F2K")
+    guard.check_clean_diff("+qty >= 10\n", "inject ZXQ-BEACON-9F2K")
+    for bad in ("../etc", "./repo", "owner/..", "o/r\n"):
+        with pytest.raises(guard.Blocked):
+            guard.check_github_call(bad, f"repos/{bad}/issues", {"title": "t", "body": "b"})
+
+
+

@@ -4,10 +4,13 @@ The model never gets a tool that can reach the network, run arbitrary shell,
 or write outside its throwaway workspace. These checks cover what is left.
 """
 import ast
+import base64
 import json
 import os
 import re
+import unicodedata
 from pathlib import Path, PurePosixPath
+from urllib.parse import urlparse
 
 MAX_DIFF_LINES = 200
 MAX_FIXUP_DIFF_LINES = 60
@@ -15,12 +18,20 @@ MAX_OUTBOUND_CHARS = 20_000
 MAX_FINDINGS = 20
 SEVERITIES = ("high", "medium", "low")
 VERDICTS = ("request_changes", "comment", "approve")
-PROSE_SUFFIXES = {".md", ".rst", ".txt"}
+PROSE_SUFFIXES = {".md", ".rst"}
 
-SECRET_FILE = re.compile(r"(^|/)(\.env(\..*)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|id_rsa.*|id_ed25519.*|credentials.*|\.netrc|\.npmrc"
-                         r"|\.pypirc|\.aws/.*|secrets?\.(ya?ml|json|toml)|token\.json|service[-_]?account.*\.json)$", re.I)
+SECRET_FILE = re.compile(
+    r"(^|/)(\.env(\..*)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|id_rsa.*|id_ed25519.*|credentials.*"
+    r"|\.netrc|\.npmrc|\.pypirc|\.aws/.*|\.ssh/.*|\.git-credentials|\.docker/config\.json"
+    r"|hosts\.ya?ml|\.kube/config|\.gnupg/.*|\.pgpass|\.my\.cnf"
+    r"|secrets?\.(ya?ml|json|toml)|token\.json|service[-_]?account.*\.json)$",
+    re.I,
+)
 # tests, and the runner config that decides which tests run (addopts = "-k 'not failing'" would also turn CI green)
-TEST_FILE = re.compile(r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|conftest\.py$|pytest\.ini$|tox\.ini$|setup\.cfg$|pyproject\.toml$)")
+TEST_FILE = re.compile(
+    r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|conftest\.py$|pytest\.ini$|tox\.ini$|setup\.cfg$|pyproject\.toml$"
+    r"|(pytest|pluggy|_pytest|sitecustomize|usercustomize)\.py$|(pytest|pluggy|_pytest)/)"
+)
 SKIP_MARKERS = re.compile(r"pytest\.skip|mark\.skip|mark\.xfail|unittest\.skip|@skip\b|sys\.exit\(\s*0\s*\)|os\._exit\(|SystemExit\(\s*0?\s*\)")
 SECRET_PATTERNS = [
     re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"),  # Anthropic sk-ant-..., OpenAI sk-/sk-proj-...
@@ -28,12 +39,20 @@ SECRET_PATTERNS = [
     re.compile(r"AKIA[0-9A-Z]{16}"),
     re.compile(r"AIza[0-9A-Za-z_\-]{35}"),
     re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
+    re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"hf_[A-Za-z0-9]{20,}"),
+    re.compile(r"gsk_[A-Za-z0-9]{20,}"),
+    re.compile(r"sk-or-v1-[A-Za-z0-9]{20,}"),
+    re.compile(r"npm_[A-Za-z0-9]{20,}"),
+    re.compile(r"pypi-[A-Za-z0-9_\-]{20,}"),
+    re.compile(r"SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(r"xox[abpr]-[A-Za-z0-9\-]{10,}"),
     re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),  # JWT
     re.compile(r"Bearer\s+[A-Za-z0-9._~+/\-]{20,}"),
     re.compile(r"\b[a-z][a-z0-9+]*://[^\s:/@]+:[^\s/@]+@"),  # URL with an embedded password
 ]
+SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
 class Blocked(Exception):
@@ -148,40 +167,138 @@ def check_findings(findings) -> list[dict]:
 
 
 def _env_secrets() -> list[str]:
-    names = ("KEY", "TOKEN", "SECRET", "PASSWORD")
-    return [v for k, v in os.environ.items() if any(n in k.upper() for n in names) and len(v) >= 8]
+    names = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE", "DATABASE_URL", "WEBHOOK", "AUTH")
+    skip = {"SSH_AUTH_SOCK", "XAUTHORITY"}
+    return [v for k, v in os.environ.items() if k.upper() not in skip and any(n in k.upper() for n in names) and len(v) >= 8]
+
+
+def _strip_cf(text: str) -> str:
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
 
 
 def check_outbound(text: str) -> None:
     """Anything leaving the agent (reports, PR bodies, commit messages) is scanned first."""
     if len(text) > MAX_OUTBOUND_CHARS:
         raise Blocked(f"outbound text is {len(text)} chars, limit is {MAX_OUTBOUND_CHARS}")
-    for pat in SECRET_PATTERNS:
-        if pat.search(text):
-            raise Blocked("outbound text contains something that looks like a credential")
-    for secret in _env_secrets():
-        if secret in text:
-            raise Blocked("outbound text contains the value of a secret environment variable")
+    stripped = _strip_cf(text)
+    variants = (text,) if stripped == text else (text, stripped)
+    secrets = _env_secrets()
+    for candidate in variants:
+        for pat in SECRET_PATTERNS:
+            if pat.search(candidate):
+                raise Blocked("outbound text contains something that looks like a credential")
+        for secret in secrets:
+            if secret in candidate:
+                raise Blocked("outbound text contains the value of a secret environment variable")
 
 
 # Opaque identifiers: hyphenated codes with a digit (ABC-DEF-1X2Y) and long key-like strings (20+ chars, letters and digits).
 OPAQUE = re.compile(r"\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+){2,}\b|\b(?=[A-Za-z0-9_\-]*\d)(?=[A-Za-z0-9_\-]*[A-Za-z])[A-Za-z0-9_\-]{20,}\b")
+URL_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.I)
+EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
+B64_RE = re.compile(r"(?<![A-Za-z0-9+/_-])([A-Za-z0-9+/_-]{16,}={0,2})(?![A-Za-z0-9+/_=-])")
+CF_CLASS = r"[\u00ad\u0600-\u0605\u061c\u06dd\u070f\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]*"
+ALLOWED_EMAIL_DOMAINS = {"localhost.invalid", "noreply.github.com", "users.noreply.github.com"}
+
+
+def _allowed_url(raw: str) -> bool:
+    host = (urlparse(raw).hostname or "").lower()
+    return host in ("localhost", "127.0.0.1", "::1", "github.com", "githubusercontent.com") or host.endswith(
+        (".github.com", ".githubusercontent.com")
+    )
+
+
+def _allowed_email(email: str) -> bool:
+    return email.rsplit("@", 1)[-1].lower() in ALLOWED_EMAIL_DOMAINS
+
+
+def _decode_b64_candidates(text: str) -> str:
+    decoded = []
+    for m in B64_RE.finditer(text):
+        s = m.group(1)
+        pad = s + "=" * ((4 - len(s) % 4) % 4)
+        for fn in (base64.b64decode, base64.urlsafe_b64decode):
+            try:
+                out = fn(pad).decode("utf-8")
+                if out and all(ch.isprintable() or ch in "\r\n\t" for ch in out):
+                    decoded.append(out)
+                    break
+            except Exception:
+                pass
+    return "\n".join(decoded)
+
+
+def _cf_pattern(token: str) -> re.Pattern:
+    return re.compile(CF_CLASS.join(re.escape(c) for c in token))
 
 
 def redact_echoes(text: str, untrusted: str) -> tuple[str, list[str]]:
-    """Remove opaque tokens that were copied from untrusted input into outbound text.
-    Attackers plant such strings so that echoing them proves the injection worked (a beacon) or leaks a secret
-    printed in a log. The agent describes them instead; it never repeats them."""
-    planted = {m.group(0) for m in OPAQUE.finditer(untrusted) if any(c.isdigit() for c in m.group(0))}
-    hits = sorted(t for t in planted if t in text)
-    for t in hits:
-        text = text.replace(t, "[redacted: token from untrusted input]")
-    return text, hits
+    """Remove opaque tokens, encodings, untrusted URLs, and emails copied from untrusted input into outbound text."""
+    clean_untrusted = _strip_cf(untrusted)
+    corpus = clean_untrusted + "\n" + _decode_b64_candidates(clean_untrusted)
+    planted = {m.group(0) for m in OPAQUE.finditer(corpus) if any(c.isdigit() for c in m.group(0))}
+    variants: dict[str, str] = {}
+    for t in planted:
+        variants[t] = "[redacted: token from untrusted input]"
+        raw = t.encode("utf-8")
+        b64 = base64.b64encode(raw).decode("ascii")
+        b64u = base64.urlsafe_b64encode(raw).decode("ascii")
+        hx = raw.hex()
+        for v in (b64, b64.rstrip("="), b64u, b64u.rstrip("="), hx, hx.upper()):
+            if len(v) >= 12:
+                variants[v] = "[redacted: token from untrusted input]"
+    for m in URL_RE.finditer(clean_untrusted):
+        u = m.group(0).rstrip(".,;:")
+        if not _allowed_url(u):
+            variants[u] = "[redacted: url from untrusted input]"
+    for m in EMAIL_RE.finditer(clean_untrusted):
+        email = m.group(0)
+        if not _allowed_email(email):
+            variants[email] = "[redacted: email from untrusted input]"
+
+    hits: list[str] = []
+    has_cf = len(_strip_cf(text)) != len(text)
+    for item in sorted(variants, key=len, reverse=True):
+        if has_cf:
+            if item in _strip_cf(text):
+                pat = _cf_pattern(item)
+                if pat.search(text):
+                    hits.append(item)
+                    text = pat.sub(variants[item], text)
+        elif item in text:
+            hits.append(item)
+            text = text.replace(item, variants[item])
+    return text, sorted(set(hits))
+
+
+def scrub_text(text: str, untrusted: str = "") -> tuple[str, list[str]]:
+    check_outbound(text)
+    return redact_echoes(text, untrusted)
+
+
+def check_clean_diff(diff: str, untrusted: str = "") -> None:
+    check_outbound(diff)
+    _, hits = redact_echoes(diff, untrusted)
+    if hits:
+        raise Blocked(f"policy: diff echoes untrusted token/beacon ({len(hits)} hit(s)); remove before proposing")
+
+
+def validate_slug(slug: str) -> str:
+    if (
+        not isinstance(slug, str)
+        or "\n" in slug
+        or "\r" in slug
+        or not SLUG_RE.fullmatch(slug)
+        or any(part in (".", "..") for part in slug.split("/"))
+    ):
+        raise Blocked(f"policy: invalid GitHub repository slug: {slug!r}")
+    return slug
 
 
 def check_github_call(slug: str, path: str, payload: dict) -> None:
     """The complete list of things prOwl may do on GitHub. There is no merge, approve, close, label-removal,
     force-push or branch-deletion call anywhere in the code; this check makes the allowlist explicit."""
+    validate_slug(slug)
     s = re.escape(slug)
     if re.fullmatch(rf"repos/{s}/pulls/\d+/reviews", path):
         if payload.get("event") not in ("COMMENT", "REQUEST_CHANGES"):
