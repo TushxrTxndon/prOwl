@@ -120,6 +120,15 @@ Every call passes `guard.check_github_call`, an allowlist of exactly these four 
 | `claude-code` | Claude Code is installed and logged in, and no API key is set | Each step runs `claude -p` on your Claude subscription. Claude Code's own tools, hooks, plugins, MCP servers and settings are all switched off, and it runs in an empty folder. The model can only answer with a JSON action, which still goes through our tools and guard. Set `PROWL_CLAUDE_MODEL=opus` for the strongest runs |
 | `replay` | `--offline` (or `PROWL_BACKEND=replay`) | No model. Replays the decisions (and reasoning) recorded for the demo scenarios (`examples/replays/`, from a live Opus run) against live tools. An event with no recording is escalated with an explanation, never guessed. `PROWL_REPLAY_TRACE` replays one specific trace |
 
+## Partner tools (Agentware 2026)
+
+We used the partner tools that fit an on-call agent and skipped the rest:
+
+| Partner | What it does in prOwl |
+| --- | --- |
+| **Treg** | A full model backend: Claude through Treg's DataForSEO route, on hackathon credits. That route has no tool calling and limits every field to 500 bytes, so prOwl speaks a compact JSON-action protocol that we measured on the live route (see `AGENT.md`) |
+| **Graphify** | The `who_uses` tool: before changing a function, or when reviewing one a PR changes, the agent asks a local Graphify code graph who calls, imports or subclasses it, with file and line, and weighs the blast radius. Graphify parses the code with tree-sitter (no model, no network) and never runs it. Optional: `pip install graphifyy` turns it on, and without it the tool is simply not offered |
+
 ## Autonomy
 
 - **It finds its own work.** The sentinel polls git, runs the tests on each new commit itself, and turns failures and new branches into events. Nobody writes event files.

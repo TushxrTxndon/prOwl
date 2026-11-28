@@ -574,3 +574,18 @@ def test_search_bounds_and_escalate_halt_on_kill(ws):
     finally:
         trace.clear_kill()
 
+
+
+@pytest.mark.skipif(not __import__("prowl.tools", fromlist=["x"]).graphify_cmd(), reason="Graphify not installed (pip install graphifyy)")
+def test_who_uses_maps_the_blast_radius_without_touching_the_workspace(ws):
+    out = ws.who_uses("line_total")
+    assert out.startswith("<untrusted_code_graph") and "shop/orders.py" in out and "test_pricing.py" in out
+    assert ws.changed() == []  # the graph is built in its own copy: its files never become part of a fix
+    assert ws.who_uses("x; rm -rf /").startswith("error:")
+
+
+def test_who_uses_is_only_offered_where_graphify_is_installed(ws, monkeypatch):
+    import prowl.tools as t
+    monkeypatch.setattr(t, "graphify_cmd", lambda: None)
+    assert "who_uses" not in [x["name"] for x in t.active_tools()]
+    assert ws.who_uses("line_total").startswith("error: who_uses needs Graphify")

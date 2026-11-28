@@ -10,7 +10,7 @@ import uuid
 
 from . import guard, memory
 from .models import BackendError, Call, NoRecording, ScriptedBackend, make_backend
-from .tools import GIT, TERMINAL, TOOLS, Cancelled, Workspace, sandbox
+from .tools import GIT, TERMINAL, TOOLS, Cancelled, Workspace, active_tools, sandbox
 from .trace import (
     HOME,
     ROOT,
@@ -146,7 +146,7 @@ def run(event: dict, backend=None) -> dict:
                 "run_epoch": run_epoch, "retryable": False, "fatal_backend": False, "error": None}
 
     try:
-        backend = backend or make_backend(SYSTEM, SYSTEM_COMPACT, TOOLS, event=event)
+        backend = backend or make_backend(SYSTEM, SYSTEM_COMPACT, active_tools(), event=event)
     except NoRecording as e:  # offline mode met an event it has no recorded decisions for: say so, do not guess
         backend = ScriptedBackend([{"tool": "escalate", "args": {
             "reason": "offline mode has no recorded decisions for this event",

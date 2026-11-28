@@ -324,6 +324,37 @@ def scrubbed_env(home_dir: Path | None = None) -> dict[str, str]:
     return env
 
 
+@functools.lru_cache(maxsize=1)
+def graphify_cmd() -> tuple[str, ...] | None:
+    """Graphify (Agentware partner): a local code graph built with tree-sitter. No model, no network, and it parses the
+    code without running it. Optional: `pip install graphifyy` turns on the who_uses tool."""
+    import importlib.util
+    if importlib.util.find_spec("graphify"):
+        return (sys.executable, "-m", "graphify")
+    exe = shutil.which("graphify")
+    return (exe,) if exe else None
+
+
+def _run_killable(cmd: list[str], cwd: Path, timeout: int, run_epoch: int | None = None) -> tuple[int | None, str]:
+    """A helper process that the kill switch stops within ~10 ms. Returns (exit code or None if stopped, output)."""
+    kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    with tempfile.TemporaryDirectory(prefix="prowl-helper-") as home,             tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
+        proc = subprocess.Popen(cmd, cwd=cwd, env=scrubbed_env(Path(home)), stdout=log, stderr=subprocess.STDOUT, **kw)
+        job = _win_assign_job(proc)
+        deadline = time.time() + timeout
+        try:
+            while proc.poll() is None:
+                if not is_live(run_epoch) or time.time() > deadline:
+                    _kill_tree(proc, job=job)
+                    return None, "cancelled by kill switch" if not is_live(run_epoch) else f"timed out after {timeout}s"
+                time.sleep(0.01)
+        except BaseException:
+            _kill_tree(proc, job=job)
+            raise
+        log.seek(0)
+        return proc.returncode, log.read()
+
+
 # Test code comes from the repo or a PR author, so it is untrusted. It runs in the strongest sandbox available:
 #   docker: no network, the code mounted read-only, none of our environment, a non-root user without capabilities,
 #           capped memory and processes (`python -m prowl sandbox` builds the image; then it is used automatically)
@@ -1018,6 +1049,32 @@ class Workspace:
     def _halt_if_killed(self, action: str) -> None:
         assert_live(self.run_epoch, action)
 
+    def who_uses(self, symbol: str) -> str:
+        """Callers, importers and subclasses of a symbol, with file:line, from a Graphify code graph of the run's
+        starting code (built once, in its own copy, so its output files never become part of a fix)."""
+        if not graphify_cmd():
+            return "error: who_uses needs Graphify (pip install graphifyy)"
+        symbol = (symbol or "").strip()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,99}", symbol):
+            return "error: symbol must be a function, class or module name, like line_total or Order.refund"
+        if getattr(self, "_graph", None) is None:
+            src = self.ws.parent / "graph-src"
+            if not src.exists():
+                _copy_tree(self.base, src)
+            code, out = _run_killable([*graphify_cmd(), "update", ".", "--no-cluster"], src, timeout=120,
+                                      run_epoch=self.run_epoch)
+            graph = src / "graphify-out" / "graph.json"
+            if code != 0 or not graph.is_file():
+                return f"error: could not build the code graph ({(out or '').strip()[-200:]})"
+            self._graph = graph
+        code, out = _run_killable([*graphify_cmd(), "explain", symbol, "--graph", str(self._graph)], self._graph.parent,
+                                  timeout=60, run_epoch=self.run_epoch)
+        if code is None:
+            return out
+        text = out.strip() or f"no node named {symbol} in the code graph"
+        self.seen.append(text)
+        return fence("code_graph", _utf8_clip(text, self._room - 40), symbol=symbol)
+
     def _untrusted_text(self) -> str:
         return "\n".join([self.event_text, *self.seen])
 
@@ -1260,7 +1317,15 @@ TOOLS = [
                                   {"path": S, "line": I, "severity": {"type": "string", "enum": list(guard.SEVERITIES)},
                                    "body": S, "suggestion": S}, ["path", "line", "severity", "body"])}},
                              ["kind", "title", "body"])},
+    {"name": "who_uses", "description": "Who calls, imports or subclasses a function, class or module, with file:line, "
+     "from a local code graph (Graphify: tree-sitter, no model). Use it to judge a change's blast radius: before "
+     "fixing a function, and for the functions a pull request changes.", "input_schema": _schema({"symbol": S}, ["symbol"])},
     {"name": "escalate", "description": "Stop and hand the problem to a human, with what you found so far.",
      "input_schema": _schema({"reason": S, "findings": S}, ["reason", "findings"])},
 ]
 TERMINAL = {"propose_fix", "post_report", "escalate"}
+
+
+def active_tools() -> list[dict]:
+    """The tools offered to the model: who_uses only where Graphify is installed (otherwise it could only fail)."""
+    return [t for t in TOOLS if t["name"] != "who_uses" or graphify_cmd()]
