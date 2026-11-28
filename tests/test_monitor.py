@@ -156,7 +156,9 @@ def test_content_length_bounds_and_monitor_html_controls(base):
     u = urlparse(base)
     tok = _csrf(base)
     conn = http.client.HTTPConnection(u.hostname, u.port, timeout=5)
-    conn.request("POST", "/api/issue", body=b"{}", headers={
+    # no body: the server refuses without reading it, and Windows resets a socket closed with unread bytes,
+    # which raced the 400 (about 1 in 300 runs)
+    conn.request("POST", "/api/issue", body=b"", headers={
         "Content-Type": "application/json",
         "X-Prowl-Token": tok,
         "Content-Length": "not-a-number",
