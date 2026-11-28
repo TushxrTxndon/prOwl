@@ -606,7 +606,8 @@ function chainHtml(c, id) {
       ? `Hash chain intact & HMAC-signed: all ${c.records} records are unaltered and verified.`
       : `Hash chain intact (legacy unsigned): all ${c.records} records are in order.`)
     : c.status === "broken" ? `Hash chain broken or signature mismatch at record ${c.bad_line}: a line was edited, removed, reordered, or forged.`
-    : c.status === "unchained" ? "This trail was written before hash-chaining, so it cannot be checked." : "";
+    : c.status === "unchained" ? "This trail was written before hash-chaining, so it cannot be checked."
+    : c.status === "unverified" ? `Hash chain intact: all ${c.records} records are in order. Its signatures were made on another machine, so they can only be checked with that machine's key.` : "";
   return text ? `<p class="note ${c.status === "intact" ? "good" : c.status === "broken" ? "bad" : ""}">${esc(text)} Check it yourself: <code>python -m prowl audit ${esc(id)}</code></p>` : "";
 }
 

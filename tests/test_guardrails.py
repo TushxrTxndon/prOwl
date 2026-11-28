@@ -307,12 +307,19 @@ def test_hmac_audit_trail_catches_full_rewrite_and_preserves_legacy(tmp_path, mo
     r = trace.verify_chain(t.path)
     assert r["status"] == "intact" and r["ok"] is True and r["signed"] is True
 
-    # Read-only verify_chain must fail without creating a key if the key file is missing
+    # Without the key (a judge checking committed evidence): the chain is verified, the signatures are reported as
+    # unchecked rather than as tampering, --strict still fails, and no key is created
     missing_key = tmp_path / "outside" / "missing.key"
     monkeypatch.setenv("PROWL_TRACE_KEY", str(missing_key))
     no_key = trace.verify_chain(t.path)
-    assert no_key["status"] == "broken" and no_key["bad_line"] == 1 and no_key["signed"] is False
+    assert no_key["status"] == "unverified" and no_key["bad_line"] is None and no_key["ok"] is False
     assert not missing_key.exists()
+    from prowl.__main__ import _audit_failed
+    assert not _audit_failed(no_key, strict=False) and _audit_failed(no_key, strict=True)
+    lines_raw = t.path.read_text(encoding="utf-8").splitlines()
+    t.path.write_text("\n".join([lines_raw[0], lines_raw[2]]) + "\n", encoding="utf-8")  # a removed line is still caught
+    assert trace.verify_chain(t.path)["status"] == "broken"
+    t.path.write_text("\n".join(lines_raw) + "\n", encoding="utf-8")
 
     monkeypatch.setenv("PROWL_TRACE_KEY", str(key_file))
     lines = [_json.loads(l) for l in t.path.read_text(encoding="utf-8").splitlines()]

@@ -47,6 +47,8 @@ def _format_audit(label: str, r: dict, strict: bool) -> str:
     sig = " [signed]" if r.get("signed") else ""
     if r["bad_line"]:
         where = f" at line {r['bad_line']}: edited, removed or reordered"
+    elif r["status"] == "unverified":
+        where = " (hash chain intact; its HMAC signatures can only be checked with the key of the machine that wrote it)"
     elif strict and not r["ok"]:
         where = f" (failed --strict: {r['status']}, unsigned)"
     else:

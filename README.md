@@ -123,7 +123,7 @@ Every call passes `guard.check_github_call`, an allowlist of exactly these four 
 | `doctor` | One real model call: backend, model, cost |
 | `sandbox` | Builds the Docker image for test runs: no network, read-only code, no secrets, non-root. Used automatically once built (`PROWL_SANDBOX=host` turns it off; `PROWL_SANDBOX_STRICT=1` forbids host fallback; without Docker, Linux uses `bwrap` or a no-network namespace) |
 | `eval [--rounds N] [--offline]` | Rebuilds the demo, runs all three scenarios end to end and scores each with 14 concrete checks. Live rounds are appended to `tests/eval/RESULTS.md`. Exits 1 if any check fails |
-| `audit [run_id or path] [--all] [--strict]` | Recomputes the hash chain and HMAC-SHA256 signatures of an audit trail (a run, or any `trace.jsonl` such as the evidence in `tests/eval/traces/`) and names the first tampered line. `--strict` requires HMAC signatures |
+| `audit [run_id or path] [--all] [--strict]` | Recomputes the hash chain and HMAC-SHA256 signatures of an audit trail (a run, or any `trace.jsonl` such as the evidence in `tests/eval/traces/`) and names the first tampered line. On a trace signed on another machine (like the committed evidence) it checks the chain and reports the signatures as `unverified`, since they need that machine's key. `--strict` requires verified signatures |
 | `kill` | **Kill switch.** Stops everything at once and advances the kill epoch (the monitor button does the same) |
 | `replay [run_id]` | Prints a run's full audit trail |
 | `digest` | Writes today's summary to `outbox/digest-<day>.md` |

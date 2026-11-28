@@ -341,8 +341,8 @@ def verify_chain(path: Path, run_id: str | None = None, strict: bool = False) ->
     signed = bool(saw_signed)
     if signed:
         key = _read_existing_trace_key()
-        if key is None:
-            return {"ok": False, "records": len(lines), "status": "broken", "bad_line": 1, "signed": False}
+        if key is None:  # signed on another machine (e.g. committed evidence): the chain checks out, signatures can't be checked here
+            return {"ok": False, "records": len(lines), "status": "unverified", "bad_line": None, "head": expected, "signed": False}
         for n, rec in enumerate(parsed, 1):
             if not hmac.compare_digest(rec["sig"], _record_sig(rec, key)):
                 return {"ok": False, "records": len(lines), "status": "broken", "bad_line": n, "signed": False}
