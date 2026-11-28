@@ -216,3 +216,148 @@ def test_eval_harness_scores_all_three_scenarios(monkeypatch, tmp_path):
     failed = [(r["scenario"], n) for r in rows for n, ok in r["checks"] if not ok]
     assert failed == []
     assert "Scenarios fully passed: **3/3**" in (tmp_path / "RESULTS.md").read_text(encoding="utf-8")
+
+
+def test_mid_run_backend_error_cleans_up_orphan_fixup_branch(repo, tmp_path):
+    pr = next(e for e in poll(repo, tmp_path) if e["type"] == "pull_request")
+    steps = [TYPO, {"tool": "run_tests"}, FIXUP]
+
+    class CrashAfterFixup(ScriptedBackend):
+        def next(self):
+            if self.i >= len(self.steps):
+                raise BackendError("upstream 503")
+            return super().next()
+
+    res = daemon.handle(pr, CrashAfterFixup(steps))
+    assert res["outcome"] == "backend_error" and res["branch"] is None
+    branches = subprocess.run(["git", "-C", str(repo), "branch"], capture_output=True, text=True).stdout
+    assert "prowl/" not in branches
+
+
+def test_kill_prevents_escalate_and_handles_bad_workspace_cleanly(repo, tmp_path):
+    ci = next(e for e in poll(repo, tmp_path) if e["type"] == "ci_failure")
+    bad = {**ci, "ref": "deadbeef" * 5}
+    res = daemon.handle(bad, ScriptedBackend(FIX), retry=False)
+    assert res["outcome"] == "error" and "error" in res
+
+    class KillOnSay(ScriptedBackend):
+        def next(self):
+            rep = super().next()
+            trace.kill("stop before escalate")
+            return rep
+
+    try:
+        res2 = daemon.handle(ci, KillOnSay([{"say": "giving up"}]), retry=False)
+        assert res2["outcome"] == "killed"
+        assert not (daemon.OUTBOX / res2["run_id"] / "escalation.md").exists()
+    finally:
+        trace.clear_kill()
+
+
+def test_epoch_shift_aborts_agent_run_even_after_clear_kill(repo, tmp_path):
+    from prowl import agent
+    pr = next(e for e in poll(repo, tmp_path) if e["type"] == "pull_request")
+
+    class KillAndClearAfterFixup(ScriptedBackend):
+        def next(self):
+            if self.i == len(self.steps) - 1:
+                trace.kill("pause")
+                trace.clear_kill()
+            return super().next()
+
+    res = agent.run(pr, KillAndClearAfterFixup([TYPO, {"tool": "run_tests"}, FIXUP, {"say": "after"}]))
+    assert res["outcome"] == "killed" and res["branch"] is None
+    branches = subprocess.run(["git", "-C", str(repo), "branch"], capture_output=True, text=True).stdout
+    assert "prowl/" not in branches
+
+
+def test_openai_backend_native_tools_and_ollama_zero_cost(monkeypatch):
+    from prowl.models import OpenAIBackend, make_backend
+    from prowl.tools import TOOLS
+
+    sent = []
+
+    def fake_post(url, headers, body, timeout):
+        sent.append((url, headers, json.loads(body)))
+        return 200, {}, json.dumps({
+            "model": "gpt-4o-mini",
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 200},
+            "choices": [{"finish_reason": "tool_calls", "message": {
+                "content": "", "tool_calls": [{"id": "c1", "type": "function",
+                "function": {"name": "run_tests", "arguments": "{}"}}]}}],
+        }).encode()
+
+    b = OpenAIBackend("sk-test", "gpt-4o-mini", "SYS", TOOLS, transport=fake_post)
+    b.start("Fix CI", "<untrusted_event>err</untrusted_event>", "r1")
+    rep = b.next()
+    assert rep.calls[0].name == "run_tests" and rep.cost > 0 and sent[0][0].endswith("/chat/completions")
+    b.observe([(rep.calls[0], "exit code 0", False)])
+    assert b.messages[-1]["role"] == "tool" and b.messages[-1]["tool_call_id"] == "c1"
+
+    # Malformed tool_call JSON recovers cleanly as invalid without dangling tool_call_id
+    b_bad = OpenAIBackend("sk-test", "gpt-4o-mini", "SYS", TOOLS, transport=lambda *a: (200, {}, json.dumps({
+        "model": "gpt-4o-mini", "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        "choices": [{"finish_reason": "tool_calls", "message": {
+            "content": "", "tool_calls": [{"id": "c_bad", "type": "function",
+            "function": {"name": "run_tests", "arguments": "{broken"}}]}}]
+    }).encode()))
+    b_bad.start("Fix CI", "err", "r2")
+    bad_rep = b_bad.next()
+    assert bad_rep.stop == "invalid"
+    b_bad.observe([(bad_rep.calls[0] if bad_rep.calls else type("C", (), {"id": "invalid"})(), "retry", True)])
+    assert b_bad.messages[-1]["role"] == "user"
+
+    # Non-tool JSON fallback mode
+    b_json = OpenAIBackend("sk-test", "gpt-4o-mini", "SYS", TOOLS, transport=lambda *a: (200, {}, json.dumps({
+        "model": "gpt-4o-mini", "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+        "choices": [{"finish_reason": "stop", "message": {"content": '{"notes":"ok","tool":"run_tests","args":{}}'}}]
+    }).encode()), use_tools=False)
+    b_json.start("Fix CI", "err", "r3")
+    j_rep = b_json.next()
+    assert j_rep.calls[0].name == "run_tests"
+
+    with pytest.raises(BackendError):
+        OpenAIBackend("sk-test", "gpt-4o", "SYS", TOOLS, base_url="http://example.com/v1")
+
+    monkeypatch.setenv("PROWL_BACKEND", "openai")
+    monkeypatch.setenv("PROWL_OPENAI_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("PROWL_OPENAI_MODEL", "llama3.2")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    local = make_backend("SYS", "COMPACT", TOOLS)
+    assert local.name == "openai" and local.free is True
+
+
+def test_memory_digest_and_cli_audit_strict_and_empty_replay(tmp_path, monkeypatch):
+    from prowl import __main__ as cli, memory
+    runs = tmp_path / "runs"
+    d1 = runs / "20261128-120000-abcd-demo"
+    d1.mkdir(parents=True)
+    (d1 / "trace.jsonl").write_text(
+        '{"kind":"run_start","cost_usd":0.01,"event":{"title":"running slow"}}\n{broken_line\n',
+        encoding="utf-8",
+    )
+    d2 = runs / "20261128-120100-ef12-done"
+    d2.mkdir(parents=True)
+    (d2 / "trace.jsonl").write_text(
+        '{"kind":"run_start","cost_usd":0.02,"event":{"title":"server running fine"}}\n'
+        '{"kind":"run_end","outcome":"report:triage","total_cost_usd":0.02}\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(memory, "RUNS", runs)
+    monkeypatch.setattr(memory, "OUTBOX", tmp_path / "outbox")
+    md = memory.digest("20261128")
+    assert "running slow" in md and "1 need a human" in md
+
+    # audit --strict rejects unsigned intact trail while strict=False accepts it
+    unsigned = tmp_path / "unsigned.jsonl"
+    prev = trace.genesis("u1")
+    rec = {"run": "u1", "kind": "note", "prev": prev}
+    unsigned.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+    assert cli.audit(str(unsigned), False, strict=False) == 0
+    assert cli.audit(str(unsigned), False, strict=True) == 1
+
+    empty_runs = tmp_path / "empty_runs"
+    empty_runs.mkdir()
+    monkeypatch.setattr(cli, "RUNS", empty_runs)
+    with pytest.raises(SystemExit, match="no runs yet"):
+        cli.run_replay(None)

@@ -55,9 +55,29 @@ def treg(answers, **kw):
 
 
 def test_compact_system_prompt_fits_the_route():
-    assert len(SYSTEM_COMPACT) <= 500
+    assert len(SYSTEM_COMPACT.encode("utf-8")) < 500
     for kind in agent.TASKS_SHORT:
-        assert len(agent.build_task({"type": kind, "repo": "x", "title": "t" * 200}, compact=True)) <= 400
+        assert len(agent.build_task({"type": kind, "repo": "x", "title": "t" * 200}, compact=True).encode("utf-8")) <= 450
+
+
+def test_compact_prompt_utf8_bytes_and_treg_tools_documented():
+    raw = SYSTEM_COMPACT.encode("utf-8")
+    assert len(raw) < 500
+    for required in ("push_fixup", "verdict", "findings", "propose_fix only after run_tests passes."):
+        assert required in SYSTEM_COMPACT
+    assert "severity:high|medium|low" in agent.TASKS_SHORT["pull_request"]
+
+
+def test_treg_notes_survive_long_task_and_empty_obs_becomes_dash():
+    b = TregBackend("tok", "claude-opus-5", SYSTEM_COMPACT, transport=FakeTreg([]))
+    b.start("pull_request: " + ("x" * 450), "initial_event", "r1")
+    b.notes = "KEY_FACT_ABC"
+    b.history.append({"action": '{"tool":"list_files","args":{"path":"empty"}}', "obs": ""})
+    b.history.append({"action": '{"tool":"search","args":{"pattern":"foo"}}', "obs": ""})
+    body = b.request_body()[0]
+    assert "KEY_FACT_ABC" in body["message_chain"][0]["message"]
+    assert all(m["message"] for m in body["message_chain"])
+    assert body["user_prompt"].startswith("-")
 
 
 def test_parse_action_finds_json_in_prose():

@@ -2,7 +2,9 @@
 
 - AnthropicBackend: Claude Messages API with native tool use and a large context.
 - TregBackend: Claude through Treg's DataForSEO route. No native tool use and every field is capped at
-  500 chars, so the model answers with one JSON action per call and carries a short `notes` memory forward.
+  500 bytes, so the model answers with one JSON action per call and carries a short `notes` memory forward.
+- OpenAIBackend: OpenAI-compatible HTTP adapter (OpenAI, Gemini, OpenRouter, localhost Ollama).
+- ClaudeCodeBackend: Headless `claude -p` using JSON actions with built-in tools/hooks/MCP disabled.
 - ScriptedBackend: plays fixed or recorded actions. Used by the tests and for replaying a recorded run.
 """
 import json
@@ -18,8 +20,9 @@ import urllib.request
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlparse
 
-from .trace import cost_of, killed
+from .trace import cost_of, is_live, killed
 
 
 @dataclass
@@ -63,7 +66,40 @@ def clip_bytes(text: str, n: int) -> str:
     raw = str(text).encode("utf-8")
     if len(raw) <= n:
         return str(text)
+    if n <= 3:
+        return raw[: max(0, n)].decode("utf-8", "ignore")
     return raw[: n - 3].decode("utf-8", "ignore") + "..."
+
+
+def _post_with_retry(transport, url: str, headers: dict, body: bytes, retryable: set[int],
+                     backoff: tuple[float, ...], run_epoch: int | None, label: str):
+    """Send an HTTP POST with 10ms kill-epoch polling and retryable-status backoff."""
+    err = None
+    for attempt in range(len(backoff)):
+        if not is_live(run_epoch):
+            return None
+        box = {}
+
+        def work():
+            try:
+                box["r"] = transport(url, headers, body, 150)
+            except Exception as e:  # network errors and timeouts: retry
+                box["e"] = e
+
+        th = threading.Thread(target=work, daemon=True)
+        th.start()
+        while th.is_alive():
+            if not is_live(run_epoch):
+                return None  # abandon the in-flight call; its answer is never used
+            th.join(0.01)
+        if "r" in box and box["r"][0] not in retryable:
+            return box["r"]
+        err = box.get("e") or f"HTTP {box['r'][0]}"
+        for _ in range(int(backoff[attempt] / 0.01)):  # kill-aware sleep
+            if not is_live(run_epoch):
+                return None
+            time.sleep(0.01)
+    raise BackendError(f"{label}: no answer after {len(backoff)} attempts ({err})")
 
 
 # --------------------------------------------------------------------------------------------- Anthropic
@@ -85,20 +121,43 @@ class AnthropicBackend:
 
     def next(self) -> Reply | None:
         a = self._anthropic
+        run_epoch = getattr(self, "run_epoch", None)
+        if not is_live(run_epoch):
+            return None
         extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if self.model in self.FALLBACK_MODELS else {}
+        done = threading.Event()
         try:
             with self.client.beta.messages.stream(
                 model=self.model, max_tokens=32000, system=self.system, tools=self.tools, messages=self.messages,
                 thinking={"type": "adaptive", "display": "summarized"}, output_config={"effort": self.effort},
                 cache_control={"type": "ephemeral"}, **extra,
             ) as stream:
-                for _ in stream:
-                    if killed():
-                        return None  # leaving the with-block closes the connection mid-generation
-                msg = stream.get_final_message()
+                def watch():
+                    while not done.wait(0.01):
+                        if not is_live(run_epoch):
+                            try:
+                                stream.close()
+                            except Exception:
+                                pass
+                            break
+
+                wd = threading.Thread(target=watch, daemon=True)
+                wd.start()
+                try:
+                    for _ in stream:
+                        if not is_live(run_epoch):
+                            return None  # leaving the with-block closes the connection mid-generation
+                    if not is_live(run_epoch):
+                        return None
+                    msg = stream.get_final_message()
+                finally:
+                    done.set()
+                    wd.join(timeout=1.0)
         except (a.AuthenticationError, a.PermissionDeniedError, a.NotFoundError, a.BadRequestError) as e:
             raise BackendError(f"anthropic: {type(e).__name__}: {e}", fatal=True)
-        except a.APIError as e:
+        except (a.APIError, OSError) as e:
+            if not is_live(run_epoch):
+                return None
             raise BackendError(f"anthropic: {type(e).__name__}: {e}")
         self.messages.append({"role": "assistant", "content": msg.content})
         u = msg.usage
@@ -143,7 +202,7 @@ def parse_action(text: str):
 
 
 def compact_action(name: str, args: dict) -> str:
-    """How an action is remembered in the 500-char history slots: long arguments are shortened."""
+    """How an action is remembered in the 500-byte history slots: long arguments are shortened."""
     return json.dumps({"tool": name, "args": {k: clip(v, 120) if isinstance(v, str) else v for k, v in args.items()}})
 
 
@@ -200,7 +259,7 @@ class JsonActionBackend:
 
 class TregBackend(JsonActionBackend):
     name = "treg"
-    obs_limit = 380  # tool output must fit a 500-char message slot
+    obs_limit = 380  # tool output must fit a 500-byte message slot
     URL = "https://treg.to/call/dataforseo.x.ai-optimization-claude-llm-responses-live"
     RETRYABLE = {429, 500, 502, 503, 504}
     backoff = (2, 6, 10)  # seconds between attempts
@@ -216,42 +275,25 @@ class TregBackend(JsonActionBackend):
 
     def request_body(self) -> list:
         F = self.FIELD_BYTES
-        msg0 = clip_bytes(f"TASK: {self.task}\nNOTES: {self.notes or '-'}\n"
-                          "Older steps drop out of view; keep key facts in notes.", F)
+        notes_part = clip_bytes(self.notes or "-", 320)
+        msg0 = clip_bytes(f"NOTES: {notes_part}\nTASK: {self.task}\nKeep key facts in notes.", F)
         chain = [{"role": "user", "message": msg0}]
         recent = self.history[-5:]
         for h in recent[:-1]:
-            chain += [{"role": "ai", "message": clip_bytes(h["action"], F)}, {"role": "user", "message": clip_bytes(h["obs"], F)}]
-        chain.append({"role": "ai", "message": clip_bytes(recent[-1]["action"], F)})
-        prompt = clip_bytes(recent[-1]["obs"], F - 25) + "\nNext: one JSON action."
+            chain += [
+                {"role": "ai", "message": clip_bytes(h["action"] or "-", F)},
+                {"role": "user", "message": clip_bytes(h["obs"] or "-", F)},
+            ]
+        chain.append({"role": "ai", "message": clip_bytes(recent[-1]["action"] or "-", F)})
+        prompt = clip_bytes(recent[-1]["obs"] or "-", F - 25) + "\nNext: one JSON action."
         return [{"model_name": self.model, "system_message": self.system, "message_chain": chain,
                  "user_prompt": prompt, "max_output_tokens": self.max_output_tokens, "temperature": 0.2}]
 
     def _send(self, body: bytes, headers: dict):
-        err = None
-        for attempt in range(3):
-            box = {}
-
-            def work():
-                try:
-                    box["r"] = self.transport(self.URL, headers, body, 150)
-                except Exception as e:  # network errors and timeouts: retry
-                    box["e"] = e
-
-            th = threading.Thread(target=work, daemon=True)
-            th.start()
-            while th.is_alive():
-                if killed():
-                    return None  # abandon the in-flight call; its answer is never used
-                th.join(0.2)
-            if "r" in box and box["r"][0] not in self.RETRYABLE:
-                return box["r"]
-            err = box.get("e") or f"HTTP {box['r'][0]}"
-            for _ in range(int(self.backoff[attempt] / 0.2)):  # kill-aware sleep
-                if killed():
-                    return None
-                time.sleep(0.2)
-        raise BackendError(f"treg: no answer after 3 attempts ({err})")
+        return _post_with_retry(
+            self.transport, self.URL, headers, body, self.RETRYABLE, self.backoff,
+            getattr(self, "run_epoch", None), "treg",
+        )
 
     def _ask(self):
         headers = {"X-Treg-Token": self.token, "Content-Type": "application/json",
@@ -276,6 +318,105 @@ class TregBackend(JsonActionBackend):
         cost = int(micro) / 1e6 if micro else float(task.get("cost") or 0)
         usage = {"in": result.get("input_tokens"), "out": result.get("output_tokens")}
         return text, cost, usage, result.get("model_name", self.model)
+
+
+# --------------------------------------------------------------------------------------------- OpenAI-Compatible
+def _is_localhost_url(url: str) -> bool:
+    return (urlparse(url).hostname or "").lower() in ("127.0.0.1", "localhost", "::1")
+
+
+class OpenAIBackend:
+    """OpenAI-compatible chat completions adapter (OpenAI, Gemini, OpenRouter, localhost Ollama)."""
+    name = "openai"
+    compact = False
+    obs_limit = 12_000
+    RETRYABLE = {429, 500, 502, 503, 504}
+    backoff = (2, 6, 10)
+
+    def __init__(self, api_key: str, model: str, system: str, tools: list,
+                 base_url: str = "https://api.openai.com/v1", transport=http_post, use_tools: bool = True):
+        base_url = base_url.rstrip("/")
+        if not (base_url.startswith("https://") or (base_url.startswith("http://") and _is_localhost_url(base_url))):
+            raise BackendError(f"openai: base_url must use https:// (or http://localhost): {base_url}", fatal=True)
+        self.api_key, self.model, self.system, self.tools = api_key, model, system, tools
+        self.base_url, self.transport, self.use_tools = base_url, transport, use_tools
+        self.free = _is_localhost_url(base_url)
+
+    def start(self, task: str, event_view: str, run_id: str) -> None:
+        sys_text = self.system if self.use_tools else (self.system + json_protocol(self.tools))
+        self.messages = [{"role": "system", "content": sys_text},
+                         {"role": "user", "content": f"{event_view}\n\n{task}"}]
+
+    def _send(self, payload: dict):
+        url = f"{self.base_url}/chat/completions"
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        body = json.dumps(payload).encode("utf-8")
+        return _post_with_retry(
+            self.transport, url, headers, body, self.RETRYABLE, self.backoff,
+            getattr(self, "run_epoch", None), "openai",
+        )
+
+    def next(self) -> Reply | None:
+        payload = {"model": self.model, "messages": self.messages, "temperature": 0.2}
+        if self.use_tools:
+            payload["tools"] = [{"type": "function", "function": {
+                "name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}
+                for t in self.tools]
+        resp = self._send(payload)
+        if resp is None:
+            return None
+        status, _, raw = resp
+        if status >= 400:
+            raise BackendError(f"openai HTTP {status}: {clip(raw.decode('utf-8', 'replace'), 300)}",
+                               fatal=status in (400, 401, 403, 404))
+        try:
+            data = json.loads(raw)
+            choice = data["choices"][0]
+            msg = choice["message"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise BackendError(f"openai: unexpected body {clip(raw.decode('utf-8', 'replace'), 200)}")
+        served = data.get("model") or self.model
+        usage = data.get("usage") or {}
+        cost = cost_of(served, usage, free=self.free)
+        content = msg.get("content") or ""
+        raw_calls = msg.get("tool_calls") or []
+        if raw_calls:
+            calls = []
+            for tc in raw_calls:
+                fn = tc.get("function") or {}
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except ValueError:
+                    # Keep history valid: do not leave unanswered tool_calls on the assistant message
+                    self.messages.append({"role": "assistant", "content": content or "(malformed tool_call JSON)"})
+                    return Reply([], stop="invalid", text=content, cost=cost, usage=usage, served_by=served)
+                calls.append(Call(tc.get("id") or "call", fn.get("name", ""), args if isinstance(args, dict) else {}))
+            self.messages.append(msg)
+            return Reply(calls, stop="tool_use", text=content, cost=cost, usage=usage, served_by=served)
+        self.messages.append(msg)
+        obj, args = parse_action(content)
+        if obj is not None:
+            return Reply([Call("oa1", obj["tool"], args)], stop="tool_use", text=content, cost=cost, usage=usage, served_by=served)
+        finish = choice.get("finish_reason") or "end_turn"
+        if not self.use_tools:
+            stop = "invalid"
+        elif finish == "length":
+            stop = "max_tokens"
+        elif finish == "content_filter":
+            stop = "refusal"
+        else:
+            stop = finish
+        return Reply([], stop=stop, text=content, cost=cost, usage=usage, served_by=served)
+
+    def observe(self, results: list) -> None:
+        if self.use_tools and self.messages and self.messages[-1].get("tool_calls"):
+            for c, out, _ in results:
+                self.messages.append({"role": "tool", "tool_call_id": c.id, "content": out})
+        else:
+            self.messages.append({"role": "user", "content": "\n".join(
+                f"{'ERROR: ' if err else ''}{out}" for _, out, err in results)})
 
 
 # --------------------------------------------------------------------------------------------- Claude Code
@@ -324,6 +465,9 @@ class ClaudeCodeBackend(JsonActionBackend):
     def _ask(self):
         from .tools import _kill_tree
 
+        run_epoch = getattr(self, "run_epoch", None)
+        if not is_live(run_epoch):
+            return None
         cmd = [self.binary, "-p", "--output-format", "json", "--tools", "", "--no-session-persistence",
                "--strict-mcp-config", "--setting-sources", "", "--settings", '{"disableAllHooks":true}',
                "--system-prompt-file", str(self.dir / "system.txt"), "--model", self.model,
@@ -340,13 +484,13 @@ class ClaudeCodeBackend(JsonActionBackend):
         th.start()
         deadline = time.time() + self.TIMEOUT_S
         while th.is_alive():
-            if killed():
+            if not is_live(run_epoch):
                 _kill_tree(proc)
                 return None
             if time.time() > deadline:
                 _kill_tree(proc)
                 raise BackendError(f"claude-code: no answer within {self.TIMEOUT_S}s")
-            th.join(0.2)
+            th.join(0.01)
         stdout, stderr = box["out"]
         try:
             d = json.loads(stdout)
@@ -390,7 +534,6 @@ class ScriptedBackend:
         b = cls(steps)
         b.name, b.model = "replay", f"recorded {recorded}"
         return b
-
 
     def start(self, task: str, event_view: str, run_id: str) -> None:
         self.i = 0
@@ -437,14 +580,14 @@ def replay_for(event: dict | None) -> "ScriptedBackend":
 
 
 def make_backend(system_full: str, system_compact: str, tools: list, event: dict | None = None):
-    """PROWL_BACKEND = auto | anthropic | treg | claude-code | replay.
-    auto: Anthropic key, then Treg token, then a logged-in Claude Code on this machine.
+    """PROWL_BACKEND = auto | openai | anthropic | treg | claude-code | replay.
+    auto: Anthropic key, Treg token, OpenAI/Gemini/localhost Ollama, then a logged-in Claude Code.
     replay: no model at all; recorded decisions for the demo scenarios (examples/replays/), see replay_for()."""
     choice = os.getenv("PROWL_BACKEND", "auto").strip().lower()
-    valid = ("auto", "anthropic", "treg", "claude-code", "replay", "none")
+    valid = ("auto", "anthropic", "treg", "openai", "claude-code", "replay", "none")
     if choice not in valid:
-        raise BackendError(f"PROWL_BACKEND={choice!r} is not a backend; use one of {', '.join(valid[:5])}. "
-                           "(Model names go in PROWL_CLAUDE_MODEL / PROWL_MODEL / PROWL_TREG_MODEL.)", fatal=True)
+        raise BackendError(f"PROWL_BACKEND={choice!r} is not a backend; use one of {', '.join(valid[:6])}. "
+                           "(Model names go in PROWL_CLAUDE_MODEL / PROWL_MODEL / PROWL_TREG_MODEL / PROWL_OPENAI_MODEL.)", fatal=True)
     if choice == "replay":
         return replay_for(event)
     if choice == "anthropic" or (choice == "auto" and os.getenv("ANTHROPIC_API_KEY")):
@@ -455,6 +598,27 @@ def make_backend(system_full: str, system_compact: str, tools: list, event: dict
             raise BackendError("PROWL_BACKEND=treg but TREG_TOKEN is not set", fatal=True)
         return TregBackend(os.environ["TREG_TOKEN"], os.getenv("PROWL_TREG_MODEL", "claude-opus-5"), system_compact,
                            max_call_cost=float(os.getenv("PROWL_TREG_MAX_CALL_USD", "0.50")))
+    oa_base = os.getenv("PROWL_OPENAI_BASE_URL", "").strip()
+    oa_key = os.getenv("OPENAI_API_KEY", "").strip()
+    gem_key = os.getenv("GEMINI_API_KEY", "").strip()
+    or_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    if choice == "openai" or (choice == "auto" and (oa_key or gem_key or or_key or (oa_base and _is_localhost_url(oa_base)))):
+        if gem_key and not oa_key and not oa_base:
+            base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+            key = gem_key
+            model = os.getenv("PROWL_OPENAI_MODEL", "gemini-2.5-flash")
+        elif or_key and not oa_key and not oa_base:
+            base_url = "https://openrouter.ai/api/v1"
+            key = or_key
+            model = os.getenv("PROWL_OPENAI_MODEL", "anthropic/claude-sonnet-4")
+        else:
+            base_url = oa_base or "https://api.openai.com/v1"
+            key = oa_key or gem_key or or_key
+            model = os.getenv("PROWL_OPENAI_MODEL", "gpt-4o")
+            if not key and not _is_localhost_url(base_url):
+                raise BackendError("PROWL_BACKEND=openai requires OPENAI_API_KEY (or localhost PROWL_OPENAI_BASE_URL)", fatal=True)
+        use_tools = os.getenv("PROWL_OPENAI_MODE", "tools").strip().lower() != "json"
+        return OpenAIBackend(key, model, system_full, tools, base_url=base_url, use_tools=use_tools)
     if choice in ("claude-code", "auto"):
         binary = find_claude()
         if binary:
@@ -462,5 +626,5 @@ def make_backend(system_full: str, system_compact: str, tools: list, event: dict
                                      max_call_cost=float(os.getenv("PROWL_CLAUDE_MAX_CALL_USD", "0.50")))
         if choice == "claude-code":
             raise BackendError("PROWL_BACKEND=claude-code but no `claude` binary found (set PROWL_CLAUDE_BIN)", fatal=True)
-    raise BackendError("no model backend: set ANTHROPIC_API_KEY or TREG_TOKEN in .env, or install and log in to "
+    raise BackendError("no model backend: set ANTHROPIC_API_KEY, TREG_TOKEN, OPENAI_API_KEY, or install and log in to "
                        "Claude Code (see README)", fatal=True)

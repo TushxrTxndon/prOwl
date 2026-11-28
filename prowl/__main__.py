@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-from .trace import ROOT, RUNS, clear_kill, kill, replay
+from .trace import ROOT, RUNS, clear_kill, epoch, kill, replay
 
 DEMO_REPO = "sandbox/shop-api"
 
@@ -22,7 +22,6 @@ def load_env() -> None:
 def setup_demo() -> None:
     from .daemon import INBOX, enqueue
     from .demo import PR_BRANCH, make_demo_repo
-
     from .memory import forget
 
     make_demo_repo(ROOT / DEMO_REPO)
@@ -40,15 +39,29 @@ def setup_demo() -> None:
     print("  or: python -m prowl watch --offline   (no key, no model: replays recorded decisions against live tools)")
 
 
-def audit(run_id: str | None, all_runs: bool) -> int:
-    """Recompute each trace's hash chain. Exit code 1 if any chain is broken."""
+def _audit_failed(r: dict, strict: bool) -> bool:
+    return (not r["ok"]) if strict else (r["status"] == "broken")
+
+
+def _format_audit(label: str, r: dict, strict: bool) -> str:
+    sig = " [signed]" if r.get("signed") else ""
+    if r["bad_line"]:
+        where = f" at line {r['bad_line']}: edited, removed or reordered"
+    elif strict and not r["ok"]:
+        where = f" (failed --strict: {r['status']}, unsigned)"
+    else:
+        where = ""
+    return f"{label}: {r['status']}{sig} ({r['records']} records){where}"
+
+
+def audit(run_id: str | None, all_runs: bool, strict: bool = False) -> int:
+    """Recompute each trace's hash chain (and HMAC signatures). Exit code 1 on tampering, or unsigned under --strict."""
     from .trace import verify_chain
 
     if run_id and Path(run_id).is_file():  # a trace anywhere, e.g. the committed evidence in tests/eval/traces/
-        r = verify_chain(Path(run_id))
-        where = f" at line {r['bad_line']}: edited, removed or reordered" if r["bad_line"] else ""
-        print(f"{run_id}: {r['status']} ({r['records']} records){where}")
-        return 1 if r["status"] == "broken" else 0
+        r = verify_chain(Path(run_id), strict=strict)
+        print(_format_audit(run_id, r, strict))
+        return 1 if _audit_failed(r, strict) else 0
     dirs = sorted(d for d in RUNS.glob("*") if (d / "trace.jsonl").exists())
     if not all_runs:
         dirs = [RUNS / run_id] if run_id else [d for d in dirs if d.name.startswith("2")][-1:]
@@ -61,11 +74,17 @@ def audit(run_id: str | None, all_runs: bool) -> int:
             print(f"{d.name}: no trace")
             bad += 1
             continue
-        r = verify_chain(d / "trace.jsonl", d.name)
-        bad += r["status"] == "broken"
-        where = f" at line {r['bad_line']}: edited, removed or reordered" if r["bad_line"] else ""
-        print(f"{d.name}: {r['status']} ({r['records']} records){where}")
+        r = verify_chain(d / "trace.jsonl", d.name, strict=strict)
+        bad += _audit_failed(r, strict)
+        print(_format_audit(d.name, r, strict))
     return 1 if bad else 0
+
+
+def run_replay(run_id: str | None) -> None:
+    runs = sorted(d.name for d in RUNS.glob("2*") if d.is_dir())
+    if not run_id and not runs:
+        raise SystemExit("no runs yet (run `prowl watch` or `prowl eval` first)")
+    replay(run_id or runs[-1])
 
 
 def doctor() -> None:
@@ -79,12 +98,19 @@ def doctor() -> None:
               f"in {REPLAYS.relative_to(ROOT)} are replayed against live tools. Cost: $0.")
         return
     try:
+        run_epoch = epoch()
         b = make_backend(SYSTEM, SYSTEM_COMPACT, TOOLS)
+        try:
+            b.run_epoch = run_epoch
+        except Exception:
+            pass
         print(f"backend: {b.name}  model: {getattr(b, 'model', '?')}")
         b.start("Connectivity check. Call escalate with reason 'doctor' and findings 'ok'.", fence("event", "ping"), "doctor")
         r = b.next()
     except BackendError as e:
         raise SystemExit(f"backend not usable: {e}")
+    if r is None:
+        raise SystemExit("doctor aborted by kill switch")
     print(f"stop: {r.stop}  cost: ${r.cost:.4f}  usage: {r.usage}")
     print(f"action: {[(c.name, c.input) for c in r.calls]}")
     print(f"text: {r.text[:300]}")
@@ -109,6 +135,7 @@ def main() -> None:
     au = sub.add_parser("audit", help="verify the hash chain of a run's audit trail (default: latest run)")
     au.add_argument("run_id", nargs="?", help="a run id, or the path of any trace.jsonl")
     au.add_argument("--all", action="store_true", help="every run, the sentinel's log included")
+    au.add_argument("--strict", action="store_true", help="require valid HMAC-SHA256 signatures on all records")
     sub.add_parser("kill", help="kill switch: stop every run immediately")
     sub.add_parser("monitor", help="serve the live monitor only")
     rp = sub.add_parser("replay", help="print a run's audit trail")
@@ -139,7 +166,7 @@ def main() -> None:
         repos = a.repo or ([DEMO_REPO] if not a.github and (ROOT / DEMO_REPO / ".git").exists() else [])
         watch(repos, a.port or None, github_slugs=a.github)
     elif a.cmd == "audit":
-        raise SystemExit(audit(a.run_id, a.all))
+        raise SystemExit(audit(a.run_id, a.all, strict=a.strict))
     elif a.cmd == "run":
         from .daemon import handle, validate
         event = json.loads(Path(a.event).read_text(encoding="utf-8"))
@@ -153,8 +180,7 @@ def main() -> None:
         from .dashboard import serve
         serve(background=False)
     elif a.cmd == "replay":
-        runs = sorted(d.name for d in RUNS.glob("2*") if d.is_dir())
-        replay(a.run_id or runs[-1])
+        run_replay(a.run_id)
     elif a.cmd == "eval":
         from .evals import run_eval
         clear_kill()
