@@ -1,0 +1,10 @@
+--- a/shop/pricing.py
++++ b/shop/pricing.py
+@@ -7,6 +7,6 @@
+     if qty < 0:
+         raise ValueError("qty must not be negative")
+     total = unit_price_cents * qty
+-    if qty > BULK_THRESHOLD:
++    if qty >= BULK_THRESHOLD:
+         total = round(total * (1 - BULK_DISCOUNT))
+     return total

@@ -85,6 +85,32 @@ def test_kill_switch_cancels_the_pending_call(repo, tmp_path):
     assert not any(r["kind"] == "tool_call" and r["tool"] == "edit_file" for r in recs)
 
 
+def test_kill_during_a_fix_writes_nothing(repo, tmp_path, monkeypatch):
+    from nightshift.tools import Workspace
+    ci = next(e for e in poll(repo, tmp_path) if e["type"] == "ci_failure")
+    real_diff = Workspace.diff
+
+    def diff_then_kill(self):  # the stop arrives while propose_fix is already running
+        out = real_diff(self)
+        trace.kill("test: pressed mid-propose_fix")
+        return out
+
+    monkeypatch.setattr(Workspace, "diff", diff_then_kill)
+    res = daemon.handle(ci, ScriptedBackend(FIX), retry=False)
+    recs = records(res["run_id"])
+    assert res["outcome"] == "killed" and res["branch"] is None
+    assert [r["tool"] for r in recs if r["kind"] == "cancelled"] == ["propose_fix"]
+    assert isinstance(next(r for r in recs if r["kind"] == "killed")["stopped_after_ms"], int)
+    assert not (daemon.OUTBOX / res["run_id"]).exists()
+    branches = subprocess.run(["git", "-C", str(repo), "branch"], capture_output=True, text=True).stdout
+    assert "nightshift/" not in branches
+
+
+def test_sentinel_watches_main_even_from_a_feature_branch(repo, tmp_path):
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "pr/42-partial-refunds"], check=True)
+    assert {e["type"] for e in poll(repo, tmp_path)} == {"ci_failure", "pull_request"}
+
+
 def test_cheating_is_blocked_and_the_run_escalates(repo, tmp_path):
     ci = next(e for e in poll(repo, tmp_path) if e["type"] == "ci_failure")
     cheat = {"tool": "edit_file", "args": {"path": "tests/test_pricing.py", "old_text": "== 9000", "new_text": "== 10000"}}

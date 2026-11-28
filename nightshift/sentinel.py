@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import memory
 from .tools import GIT, checkout, run_pytest
-from .trace import ROOT, RUNS, Trace
+from .trace import ROOT, RUNS, Trace, killed
 
 STATE = RUNS / "sentinel_state.json"
 FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
@@ -43,9 +43,21 @@ def signature(out: str) -> str:
     return ",".join(sorted(set(FAILED.findall(out)))) or "unparsed-failure"
 
 
-def verify_branch(repo: Path, branch: str) -> tuple[bool, str]:
+def verify_branch(repo: Path, branch: str) -> tuple[bool | None, str]:
+    """True/False: the clean checkout passed/failed. None: the kill switch stopped it, so nothing is known yet."""
     code, out = test_at(repo, branch)
+    if code is None and killed():
+        return None, out
     return code == 0, out[-1500:]
+
+
+def base_branch(repo: Path) -> str:
+    """main or master when they exist; watching whatever happens to be checked out could treat a feature branch as CI."""
+    for name in ("main", "master"):
+        if subprocess.run([*GIT, "-C", str(repo), "rev-parse", "--verify", "-q", f"refs/heads/{name}"],
+                          capture_output=True).returncode == 0:
+            return name
+    return git(repo, "rev-parse", "--abbrev-ref", "HEAD")
 
 
 def branch_open(repo: Path, branch: str | None, base: str) -> bool:
@@ -76,7 +88,7 @@ class Sentinel:
             repo = ROOT / rel
             if not (repo / ".git").exists():
                 continue
-            st = self.state.setdefault(rel, {"base": git(repo, "rev-parse", "--abbrev-ref", "HEAD"), "tested": None, "branches": {}})
+            st = self.state.setdefault(rel, {"base": base_branch(repo), "tested": None, "branches": {}})
             self._save()
             events += self._check_base(rel, repo, st)
             events += self._check_branches(rel, repo, st)

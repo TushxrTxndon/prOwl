@@ -3,8 +3,8 @@
 __pycache__/
 .pytest_cache/
 *.pyc
-# generated at runtime
-runs/
-outbox/
-sandbox/
-inbox/
+# generated at runtime (root only: tests/**/traces/*/outbox/ are committed receipts)
+/runs/
+/outbox/
+/sandbox/
+/inbox/

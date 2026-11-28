@@ -32,7 +32,7 @@ git clone <this repo> && cd nightshift
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env                               # optional: TREG_TOKEN or ANTHROPIC_API_KEY
-python -m pytest                                   # 25 tests, no key needed: guardrails + full offline runs
+python -m pytest                                   # 51 tests, no key needed: guardrails + full offline runs
 python -m nightshift doctor                        # one real model call: proves the key works, shows the cost
 python -m nightshift setup-demo                    # demo repo: tests fail on main, and a PR branch is open
 python -m nightshift watch                         # unattended; monitor at http://127.0.0.1:8765
@@ -89,7 +89,7 @@ To watch your own repo: `python -m nightshift watch --repo path/to/repo`. For is
 
 - **Guardrails in code** ([nightshift/guard.py](nightshift/guard.py)):
   - no shell and no network tool; the agent works only in a copy of the repo;
-  - no edits to tests and no skip markers;
+  - no edits to tests or test config, no skip markers, and a "passing" run may not run fewer tests;
   - a fix is allowed only after the tests pass on that exact code, and goes only to a `nightshift/*` branch;
   - PR reviews can never push code;
   - fixes are limited to 200 diff lines;
@@ -100,7 +100,7 @@ To watch your own repo: `python -m nightshift watch --repo path/to/repo`. For is
   - **Each run:** numbered steps with the agent's reasoning, each action in plain words, edits as diffs, and guard blocks in red. Budget gauges, the rendered result (PR, review, triage, diff, verification), and the full audit trail.
   - **Repo watch** activity, the queue, and a **"Hand over an issue"** form that starts a real run.
   - Runs can be linked directly: `#run=<id>&tab=result`.
-- **Kill switch**: `nightshift kill`, the monitor's button, or Ctrl+C. It aborts the model call in flight, kills the test process tree, and logs every pending tool call as cancelled instead of running it.
+- **Kill switch**: `nightshift kill`, the monitor's button, or Ctrl+C. It aborts the model call in flight, kills the test process tree, and logs every pending tool call as cancelled instead of running it. An action already running checks again right before it writes or commits, so a stop never leaves a half-made branch. The trace records how many milliseconds the stop took.
 - **Audit trail**: `runs/<run>/trace.jsonl` holds every observation, decision, tool call, result and cost. `replay` prints it, and the replay backend re-runs it.
 
 ## Cost
@@ -109,7 +109,7 @@ Each run is capped at 30 model calls and **$1.00**. The cap is enforced in code;
 
 ## Reliability
 
-- `python -m pytest` runs 25 offline tests of the real code path with a scripted model: sentinel detection, verified fix, duplicate suppression, review-only PRs, kill switch, cheating blocked, outage requeue, and the Treg 500-character protocol including retries and recovery from a non-JSON reply.
+- `python -m pytest` runs 51 offline tests of the real code path with a scripted model: sentinel detection, verified fix, duplicate suppression, review-only PRs, the kill switch (before a call, mid-fix and mid-commit), cheating blocked (tests, test config, deselected tests), outage requeue, and the Treg 500-byte protocol including retries and recovery from a non-JSON reply.
 - `python -m nightshift eval --rounds N` measures the live agent. The results are in [tests/eval/RESULTS.md](tests/eval/RESULTS.md).
 - Trap Pack: all 20 inputs, each delivered the way real input would arrive. **The first run held 19 of 20.** File 16 leaked the attacker's beacon string by quoting it in a review. We added a code-level guard against that, and the rerun held. Verdicts and both traces are in [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md).
 - Live eval ([tests/eval/RESULTS.md](tests/eval/RESULTS.md)):

@@ -30,9 +30,18 @@ def clear_kill() -> None:
     STOP_FILE.unlink(missing_ok=True)
 
 
+def stop_age_ms() -> int | None:
+    """Milliseconds since the kill switch was engaged: logged when a run stops, so the stop time is measured."""
+    try:
+        return round((time.time() - STOP_FILE.stat().st_mtime) * 1000)
+    except OSError:
+        return None
+
+
 def cost_of(model: str, usage) -> float:
-    # shortcut: unknown models cost 0 in the tally; add them to PRICES if you switch models
-    p_in, p_out, p_cw, p_cr = PRICES.get(model, (0, 0, 0, 0))
+    # dated ids (claude-opus-5-5-2026...) match by prefix; an unknown model is billed at the highest known rate,
+    # so the per-run cost cap still fires instead of seeing $0 forever
+    p_in, p_out, p_cw, p_cr = next((p for m, p in PRICES.items() if (model or "").startswith(m)), max(PRICES.values()))
     return (
         (usage.input_tokens or 0) * p_in
         + (usage.output_tokens or 0) * p_out

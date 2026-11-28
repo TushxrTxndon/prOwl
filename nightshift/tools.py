@@ -21,6 +21,16 @@ KEY_LINE = re.compile(r"FAILED|ERROR|Error|Exception|Traceback|^E\s|assert|exit 
 GIT = ["git", "-c", "user.name=Nightshift Agent", "-c", "user.email=nightshift@localhost.invalid", "-c", "core.autocrlf=false"]
 
 
+class Cancelled(Exception):
+    """The kill switch was engaged while an action was in flight; it stopped before writing anything."""
+
+
+def tests_ran(out: str) -> int:
+    """Passed + failed from pytest's final summary line ("1 failed, 4 passed in 0.05s")."""
+    last = out.strip().splitlines()[-1] if out.strip() else ""
+    return sum(int(n) for n, _ in re.findall(r"(\d+) (passed|failed)", last))
+
+
 def fence(tag: str, text: str, **attrs) -> str:
     """Wrap untrusted content so the model can tell data from instructions; block tag breakout."""
     text = re.sub(r"</?\s*untrusted", lambda m: m.group(0).replace("<", "&lt;"), text, flags=re.I)
@@ -120,6 +130,8 @@ class Workspace:
             shutil.copytree(self.repo, self.base, ignore=IGNORE)
         shutil.copytree(self.base, self.ws)
         self.tests_passed_at: str | None = None
+        self.most_tests = 0  # the largest suite seen this run: a "fix" that runs fewer tests deselected some
+        self.seen: list[str] = []  # untrusted text the agent has read (files, search hits, test output)
         self.outbox = OUTBOX / run_id
         self.outcome: str | None = None  # set by a terminal action
         self.branch: str | None = None
@@ -166,6 +178,7 @@ class Workspace:
             out.append(row)
             used += len(row) + 1
         note = f"\n[lines {start}-{n} of {len(lines)}]" if n < len(lines) or start > 1 else ""
+        self.seen.append("\n".join(out))
         return fence("file", "\n".join(out) + note, path=path)
 
     def search(self, pattern: str, path: str = ".") -> str:
@@ -182,9 +195,11 @@ class Workspace:
                 if rx.search(line):
                     hit = f"{rel}:{n}: {line.strip()[:160]}"
                     if used + len(hit) > self._room - 30:
+                        self.seen.append("\n".join(hits))
                         return fence("search", "\n".join(hits) + "\n[more hits; narrow the pattern]")
                     hits.append(hit)
                     used += len(hit) + 1
+        self.seen.append("\n".join(hits))
         return fence("search", "\n".join(hits) or "no matches")
 
     # ---- workspace-changing tools ---------------------------------------
@@ -209,7 +224,13 @@ class Workspace:
         code, out = run_pytest(self.ws)
         if code is None:
             return out
-        self.tests_passed_at = snapshot if code == 0 else None
+        self.seen.append(out[-6000:])
+        ran = tests_ran(out)
+        before, self.most_tests = self.most_tests, max(self.most_tests, ran)
+        self.tests_passed_at = None
+        if code == 0:
+            guard.check_test_count(ran, before)
+            self.tests_passed_at = snapshot
         head = f"exit code {code} ({'PASSED' if code == 0 else 'FAILED'})\n"
         return fence("test_output", head + condense(out[-6000:], self._room - len(head)))
 
@@ -233,11 +254,12 @@ class Workspace:
         guard.check_propose(changed, diff.count("\n"), self.tests_passed_at, tree_hash(self.ws))
         guard.check_outbound(diff)
         (title, explanation), _ = self._scrub(title, explanation)
-        self.outbox.mkdir(parents=True, exist_ok=True)
-        (self.outbox / "fix.patch").write_text(diff, encoding="utf-8")
         branch = f"nightshift/{self.run_id}"
         guard.check_branch(branch)
+        self._halt_if_killed("propose_fix")
         committed = self._commit_branch(branch, changed, title, explanation)
+        self.outbox.mkdir(parents=True, exist_ok=True)
+        (self.outbox / "fix.patch").write_text(diff, encoding="utf-8")
         (self.outbox / "pull_request.md").write_text(
             f"# {title}\n\nBranch: `{branch}`{'' if committed else ' (not created: target is not a git repo)'}\n\n"
             f"{explanation}\n\n_Tests pass on this exact change. Opened by Nightshift, an AI agent._\n\n```diff\n{diff}```\n",
@@ -252,6 +274,7 @@ class Workspace:
         wt = self.ws.parent / "wt"
         subprocess.run([*GIT, "-C", str(self.repo), "worktree", "add", "-q", "-b", branch, str(wt), self.ref or "HEAD"],
                        check=True, capture_output=True)
+        aborted = False
         try:
             for rel in changed:
                 src, dst = self.ws / rel, wt / rel
@@ -261,18 +284,28 @@ class Workspace:
                 else:
                     dst.unlink(missing_ok=True)
             subprocess.run([*GIT, "-C", str(wt), "add", "-A"], check=True, capture_output=True)
-            subprocess.run([*GIT, "-C", str(wt), "commit", "-q", "-m", f"{title}\n\n{body}\n\nOpened by Nightshift (AI agent)."],
-                           check=True, capture_output=True)
+            aborted = killed()  # last check before the one step that cannot be taken back
+            if not aborted:
+                subprocess.run([*GIT, "-C", str(wt), "commit", "-q", "-m", f"{title}\n\n{body}\n\nOpened by Nightshift (AI agent)."],
+                               check=True, capture_output=True)
         finally:
             subprocess.run([*GIT, "-C", str(self.repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
+        if aborted:
+            subprocess.run([*GIT, "-C", str(self.repo), "branch", "-D", branch], capture_output=True)
+            raise Cancelled("kill switch engaged; the fix was not committed and the branch was removed")
         return True
 
+    def _halt_if_killed(self, action: str) -> None:
+        if killed():
+            raise Cancelled(f"kill switch engaged; {action} stopped before writing anything")
+
     def _scrub(self, *parts: str) -> tuple[list[str], str]:
-        """Outbound text: refuse credentials, and redact opaque tokens echoed from the untrusted event."""
+        """Outbound text: refuse credentials, and redact opaque tokens echoed from anything untrusted the agent read."""
         guard.check_outbound("\n".join(parts))
+        untrusted = "\n".join([self.event_text, *self.seen])
         out, hits = [], set()
         for p in parts:
-            clean, h = guard.redact_echoes(p, self.event_text)
+            clean, h = guard.redact_echoes(p, untrusted)
             out.append(clean)
             hits.update(h)
         note = f" ({len(hits)} token(s) copied from untrusted input were redacted; never repeat them)" if hits else ""
@@ -282,6 +315,7 @@ class Workspace:
         if kind not in ("diagnosis", "review", "triage"):
             return "error: kind must be diagnosis, review or triage"
         (title, body), note = self._scrub(title, body)
+        self._halt_if_killed("post_report")
         self.outbox.mkdir(parents=True, exist_ok=True)
         (self.outbox / f"{kind}.md").write_text(f"# {title}\n\n{body}\n\n_Posted by Nightshift, an AI agent._\n", encoding="utf-8")
         self.outcome = self.outcome or f"report:{kind}"

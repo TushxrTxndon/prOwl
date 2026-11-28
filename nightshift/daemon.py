@@ -48,7 +48,7 @@ def handle(event: dict, backend=None, retry: bool = True) -> dict:
         t = Trace(res["run_id"])
         t.step, t.cost = res["steps"], res["cost_usd"]
         t.log("independent_verification", branch=res["branch"], passed=ok, output=tail[-600:])
-        if not ok:
+        if ok is False:  # None: the kill switch stopped the re-test; that is not a failure
             (OUTBOX / res["run_id"] / "verification_failed.md").write_text(
                 f"# Fix branch {res['branch']} failed independent verification\n\nDo not merge.\n\n```\n{tail}\n```\n",
                 encoding="utf-8")
