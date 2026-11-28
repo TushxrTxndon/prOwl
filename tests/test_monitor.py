@@ -1,7 +1,9 @@
 """The live monitor's API: what the page reads, and the two things it can change (stop, hand over an issue)."""
 import json
+import re
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 
 import pytest
 
@@ -19,12 +21,26 @@ def base():
     server.shutdown()
 
 
-def call(url, data=None, origin=None, ctype="application/json"):
+def _csrf(base_url):
+    with urllib.request.urlopen(base_url + "/") as r:
+        html = r.read().decode()
+    m = re.search(r'<meta name="prowl-token" content="([^"]+)"', html)
+    return m.group(1) if m else ""
+
+
+def call(url, data=None, origin=None, ctype="application/json", token="AUTO", host=None):
     req = urllib.request.Request(url, data=None if data is None else json.dumps(data).encode(), method="POST" if data is not None else "GET")
     if data is not None:
         req.add_header("Content-Type", ctype)
-    if origin:
+        if token == "AUTO":
+            u = urlparse(url)
+            req.add_header("X-Prowl-Token", _csrf(f"{u.scheme}://{u.netloc}"))
+        elif token is not None:
+            req.add_header("X-Prowl-Token", token)
+    if origin is not None:
         req.add_header("Origin", origin)
+    if host is not None:
+        req.add_header("Host", host)
     try:
         with urllib.request.urlopen(req) as r:
             body = r.read().decode()
@@ -65,3 +81,91 @@ def test_stop_button_engages_kill_switch(base):
     assert not trace.killed()
     assert call(base + "/api/kill", {})[0] == 200 and trace.killed()
     trace.clear_kill()
+
+
+def test_traversal_host_and_csrf_token_are_enforced(base):
+    assert call(base + "/api/run?id=..")[0] == 404
+    assert call(base + "/api/run?id=.")[0] == 404
+    assert call(base + "/api/kill", {}, token=None)[0] == 403
+    assert call(base + "/api/kill", {}, token="wrong-token")[0] == 403
+    assert call(base + "/api/kill", {}, origin="null")[0] == 403
+    assert call(base + "/api/state", host="evil.example:8765")[0] == 403
+
+
+def test_hand_over_issue_rejects_unlisted_repo_and_pending_tracks_in_progress(base, tmp_path, monkeypatch):
+    monkeypatch.setattr("prowl.dashboard._watcher", lambda: {"alive": True, "repos": [str(tmp_path)]})
+    assert call(base + "/api/issue", {"title": "Checkout is wrong", "body": "Charged full price for 10 mugs.", "repo": "../../outside"})[0] == 400
+    in_prog = daemon.INBOX / "in_progress"
+    in_prog.mkdir(parents=True, exist_ok=True)
+    active_file = in_prog / "20261128-000001-abcd-issue.json"
+    active_file.write_text(json.dumps({"type": "issue", "repo": str(tmp_path), "title": "Active item", "body": "running"}), encoding="utf-8")
+    try:
+        status, st = call(base + "/api/state")
+        assert status == 200
+        assert str(tmp_path) in st["allowed_repos"]
+        assert any(p["title"] == "Active item" and p["active"] is True for p in st["pending"])
+    finally:
+        active_file.unlink(missing_ok=True)
+
+
+def test_resume_and_hitl_approve_endpoints(base, tmp_path, monkeypatch):
+    assert call(base + "/api/kill", {})[0] == 200 and trace.killed()
+    before_epoch = trace.epoch()
+    status, res = call(base + "/api/resume", {})
+    assert status == 200 and res["killed"] is False and res["epoch"] > before_epoch and not trace.killed()
+
+    repo = tmp_path / "shop"
+    make_demo_repo(repo)
+    ci = next(e for e in Sentinel([str(repo)], state_file=tmp_path / "s2.json").poll() if e["type"] == "ci_failure")
+    ci["github"] = {"slug": "acme/shop", "default_branch": "main"}
+    run_res = daemon.handle(ci, ScriptedBackend([{"tool": "escalate", "args": {"reason": "r", "findings": "f"}}]), retry=False)
+    box = trace.HOME / "outbox" / run_res["run_id"]
+    box.mkdir(parents=True, exist_ok=True)
+    (box / "github.json").write_text(
+        json.dumps([{"do": "api", "path": "repos/acme/shop/issues", "what": "open", "status": "dry-run", "payload": {"title": "t", "body": "b"}}]),
+        encoding="utf-8",
+    )
+
+    monkeypatch.delenv("PROWL_GITHUB_PUBLISH", raising=False)
+    assert call(base + "/api/approve", {"run_id": run_res["run_id"]})[0] == 403
+
+    monkeypatch.setenv("PROWL_GITHUB_PUBLISH", "1")
+    called = []
+    monkeypatch.setattr(
+        "prowl.github.publish",
+        lambda ev, r, live=True, run_epoch=None: called.append((ev, r, live, run_epoch)) or [{"status": "done", "what": "open"}],
+    )
+
+    st, detail = call(base + "/api/run?id=" + run_res["run_id"])
+    assert st == 200 and detail["publishing"] is True and len(detail["github_actions"]) == 1
+    assert detail["chain"]["status"] == "intact" and detail["chain"]["signed"] is True
+
+    st, approved = call(base + "/api/approve", {"run_id": run_res["run_id"]})
+    assert st == 200 and approved["ok"] is True and len(called) == 1 and called[0][2] is True
+
+    # Already-done github.json refuses duplicate approve
+    (box / "github.json").write_text(
+        json.dumps([{"do": "api", "path": "repos/acme/shop/issues", "what": "open", "status": "done", "payload": {"title": "t", "body": "b"}}]),
+        encoding="utf-8",
+    )
+    assert call(base + "/api/approve", {"run_id": run_res["run_id"]})[0] == 400
+
+
+def test_content_length_bounds_and_monitor_html_controls(base):
+    import http.client
+    u = urlparse(base)
+    tok = _csrf(base)
+    conn = http.client.HTTPConnection(u.hostname, u.port, timeout=5)
+    conn.request("POST", "/api/issue", body=b"{}", headers={
+        "Content-Type": "application/json",
+        "X-Prowl-Token": tok,
+        "Content-Length": "not-a-number",
+    })
+    resp = conn.getresponse()
+    resp.read()
+    conn.close()
+    assert resp.status == 400
+
+    _, html = call(base + "/")
+    for needle in ('id="i-repo"', 'id="resume"', 'approve-publish', 'X-Prowl-Token', 'c.signed', 'base_untested'):
+        assert needle in html
