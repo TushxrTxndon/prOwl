@@ -1,4 +1,5 @@
 """The only things the agent can do. Each runs inside a throwaway copy of the repo."""
+import ctypes
 import difflib
 import functools
 import hashlib
@@ -15,10 +16,11 @@ import uuid
 from pathlib import Path
 
 from . import guard
-from .trace import HOME, killed
+from .trace import HOME, ROOT, Cancelled, assert_live, is_live, killed
 
-IGNORE = shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", ".venv", "node_modules", "*.pyc")
 SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", ".venv", "node_modules"}
+_SAFE_EXAMPLES = {".env.example", ".env.sample", ".env.template"}
+_SECRET_DIRS = {".aws", ".ssh", ".gnupg"}
 TEST_TIMEOUT_S = 120
 OUTBOX = HOME / "outbox"
 KEY_LINE = re.compile(r"FAILED|ERROR|Error|Exception|Traceback|^E\s|assert|exit code|\d+ (passed|failed)|##\[error\]|timed out", re.I)
@@ -26,6 +28,67 @@ GIT = ["git", "-c", "user.name=prOwl Agent", "-c", "user.email=prowl@localhost.i
 FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 VERDICT_TEXT = {"request_changes": "Request changes", "comment": "Comment", "approve": "Approve"}
+
+
+def _copy_ignore(dirpath: str, names: list[str]) -> set[str]:
+    ignored: set[str] = set()
+    parent_name = Path(dirpath).name
+    for name in names:
+        if name in SKIP_DIRS or name in _SECRET_DIRS or name.endswith(".pyc"):
+            ignored.add(name)
+        elif name not in _SAFE_EXAMPLES and (
+            guard.SECRET_FILE.search(name) or guard.SECRET_FILE.search(f"{parent_name}/{name}")
+        ):
+            ignored.add(name)
+    return ignored
+
+
+def _unlink_symlink(entry: Path) -> None:
+    try:
+        entry.unlink(missing_ok=True)
+    except OSError:
+        if os.name == "nt":
+            entry.rmdir()
+        else:
+            raise
+
+
+def _purge_unsafe_symlinks(dst: Path) -> int:
+    root = dst.resolve()
+    removed = 0
+    for dirpath, dirnames, filenames in os.walk(dst, followlinks=False):
+        for name in list(dirnames) + list(filenames):
+            entry = Path(dirpath) / name
+            if not entry.is_symlink():
+                continue
+            unsafe = False
+            try:
+                raw = os.readlink(entry)
+                if os.path.isabs(raw):
+                    unsafe = True
+                else:
+                    resolved = entry.resolve(strict=False)
+                    if resolved != root and root not in resolved.parents:
+                        unsafe = True
+                    elif not resolved.exists():
+                        unsafe = True
+                    else:
+                        rel = resolved.relative_to(root).as_posix()
+                        if rel == ".git" or rel.startswith(".git/") or guard.SECRET_FILE.search(rel):
+                            unsafe = True
+            except (OSError, RuntimeError):
+                unsafe = True
+            if unsafe:
+                _unlink_symlink(entry)
+                if name in dirnames:
+                    dirnames.remove(name)
+                removed += 1
+    return removed
+
+
+def _copy_tree(src: Path, dst: Path) -> None:
+    shutil.copytree(src, dst, ignore=_copy_ignore, symlinks=True)
+    _purge_unsafe_symlinks(dst)
 
 
 def failed_tests(out: str) -> set[str]:
@@ -48,10 +111,6 @@ def commentable_lines(diff: str) -> dict[str, set[int]]:
             count = int(m.group(2)) if m.group(2) is not None else 1
             out[path].update(range(start, start + count))
     return out
-
-
-class Cancelled(Exception):
-    """The kill switch was engaged while an action was in flight; it stopped before writing anything."""
 
 
 def tests_ran(out: str) -> int:
@@ -101,23 +160,121 @@ def tree_hash(root: Path) -> str:
     return h.hexdigest()
 
 
-def _kill_tree(proc: subprocess.Popen) -> None:
+def _win_assign_job(proc: subprocess.Popen):
+    if os.name != "nt":
+        return None
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        k32.CreateJobObjectW.restype = ctypes.c_void_p
+        k32.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+        k32.SetInformationJobObject.restype = ctypes.c_int
+        k32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        k32.AssignProcessToJobObject.restype = ctypes.c_int
+        k32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        k32.TerminateJobObject.restype = ctypes.c_int
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_int
+
+        job = k32.CreateJobObjectW(None, None)
+        if not job:
+            raise ctypes.WinError()
+
+        class _BASIC(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", ctypes.c_uint32),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", ctypes.c_uint32),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", ctypes.c_uint32),
+                ("SchedulingClass", ctypes.c_uint32),
+            ]
+
+        class _IO(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_uint64),
+                ("WriteOperationCount", ctypes.c_uint64),
+                ("OtherOperationCount", ctypes.c_uint64),
+                ("ReadTransferCount", ctypes.c_uint64),
+                ("WriteTransferCount", ctypes.c_uint64),
+                ("OtherTransferCount", ctypes.c_uint64),
+            ]
+
+        class _EXT(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _BASIC),
+                ("IoInfo", _IO),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        info = _EXT()
+        info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            err = ctypes.WinError()
+            k32.CloseHandle(job)
+            raise err
+        handle = getattr(proc, "_handle", None)
+        if not handle or not k32.AssignProcessToJobObject(job, int(handle)):
+            err = ctypes.WinError()
+            k32.CloseHandle(job)
+            raise err
+        return job
+    except OSError:
+        return None
+
+
+def _kill_tree(proc: subprocess.Popen, job=None) -> None:
     if os.name == "nt":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        if job:
+            try:
+                k32 = ctypes.windll.kernel32
+                k32.TerminateJobObject(job, 1)
+                k32.CloseHandle(job)
+                return
+            except OSError:
+                pass
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
     else:
-        os.killpg(proc.pid, signal.SIGKILL)
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
 
 
-def scrubbed_env() -> dict:
-    # tests run code the agent (or a PR author) wrote; they never see our credentials
-    return {k: v for k, v in os.environ.items() if not any(s in k.upper() for s in ("KEY", "TOKEN", "SECRET", "PASSWORD"))}
+_ENV_ALLOW = {
+    "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "NO_COLOR", "FORCE_COLOR", "CI",
+    "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONDONTWRITEBYTECODE", "VIRTUAL_ENV", "CONDA_PREFIX",
+    "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "OS", "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES",
+}
+
+
+def scrubbed_env(home_dir: Path | None = None) -> dict[str, str]:
+    # Strict allowlist: untrusted test code never sees credentials or host user config directories
+    env = {
+        k: v for k, v in os.environ.items()
+        if k.upper() in _ENV_ALLOW or k in ("ProgramFiles", "ProgramFiles(x86)", "CommonProgramFiles")
+    }
+    iso = str(home_dir or Path(tempfile.gettempdir()))
+    for k in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "TMP", "TEMP", "TMPDIR"):
+        env[k] = iso
+    return env
 
 
 # Test code comes from the repo or a PR author, so it is untrusted. It runs in the strongest sandbox available:
 #   docker: no network, the code mounted read-only, none of our environment, a non-root user without capabilities,
 #           capped memory and processes (`python -m prowl sandbox` builds the image; then it is used automatically)
-#   netns:  Linux without Docker: a new user + network namespace, so only an empty loopback is reachable
-#   host:   a plain subprocess
+#   netns:  Linux without Docker: bwrap (preferred) or unshare user + network namespace
+#   host:   a plain subprocess (refused when PROWL_SANDBOX_STRICT=1)
 # Every mode strips our secrets from the environment (scrubbed_env).
 SANDBOX_IMAGE = "prowl-sandbox:py3.12-pytest9.2"
 SANDBOX_DOCKERFILE = "FROM python:3.12-slim\nRUN pip install --no-cache-dir pytest==9.2.0\n"
@@ -132,6 +289,21 @@ def docker_ready() -> bool:
     try:
         return subprocess.run(["docker", "image", "inspect", SANDBOX_IMAGE], capture_output=True, timeout=20).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+@functools.lru_cache(maxsize=1)
+def bwrap_ready() -> bool:
+    if not (sys.platform.startswith("linux") and shutil.which("bwrap")):
+        return False
+    try:
+        r = subprocess.run(
+            ["bwrap", "--unshare-net", "--unshare-pid", "--die-with-parent", "--ro-bind", "/", "/",
+             "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "true"],
+            capture_output=True, timeout=10,
+        )
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
@@ -151,7 +323,7 @@ def sandbox() -> str:
     choice = os.getenv("PROWL_SANDBOX", "auto").strip().lower()
     if choice in ("docker", "netns", "host"):
         return choice
-    return "docker" if docker_ready() else "netns" if netns_ready() else "host"
+    return "docker" if docker_ready() else ("netns" if (bwrap_ready() or netns_ready()) else "host")
 
 
 def build_sandbox() -> None:
@@ -166,7 +338,7 @@ def _container_user() -> str:
     return f"{uid}:{os.getgid()}" if uid != 0 else "65534:65534"
 
 
-def _test_command(cwd: Path) -> tuple[list[str] | None, str | None]:
+def _test_command(cwd: Path, home_dir: Path | None = None) -> tuple[list[str] | None, str | None]:
     mode = sandbox()
     if mode == "docker":
         name = f"prowl-test-{uuid.uuid4().hex[:8]}"
@@ -176,12 +348,30 @@ def _test_command(cwd: Path) -> tuple[list[str] | None, str | None]:
                 "--mount", f"type=bind,source={cwd.resolve()},target=/work,readonly", "-w", "/work",
                 SANDBOX_IMAGE, "python", *PYTEST], name
     if mode == "netns":
+        if bwrap_ready():
+            cmd = ["bwrap", "--unshare-net", "--unshare-pid", "--die-with-parent", "--ro-bind", "/", "/",
+                   "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+            if home_dir is not None:
+                cmd += ["--bind", str(home_dir), str(home_dir)]
+            for cfg in (".config", ".ssh", ".aws", ".kube", ".gnupg"):
+                p = Path.home() / cfg
+                if p.exists():
+                    cmd += ["--tmpfs", str(p)]
+            env_file = ROOT / ".env"
+            if env_file.is_file():
+                cmd += ["--ro-bind", "/dev/null", str(env_file)]
+            cmd += [sys.executable, *PYTEST]
+            return cmd, None
         return ([*NETNS, sys.executable, *PYTEST] if netns_ready() else None), None
     return [sys.executable, *PYTEST], None
 
 
-def _stop(proc: subprocess.Popen, container: str | None) -> None:
-    _kill_tree(proc)
+def _stop(proc: subprocess.Popen, container: str | None, job=None) -> None:
+    _kill_tree(proc, job=job)
+    try:
+        proc.wait(timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
     if container:  # killing the docker client does not stop the container; stop it by name
         try:
             subprocess.run(["docker", "kill", container], capture_output=True, timeout=30)
@@ -189,30 +379,46 @@ def _stop(proc: subprocess.Popen, container: str | None) -> None:
             pass
 
 
-def run_pytest(cwd: Path) -> tuple[int | None, str]:
+def run_pytest(cwd: Path, run_epoch: int | None = None, untrusted: bool = False,
+               trusted_base: Path | None = None) -> tuple[int | None, str]:
     """Run the suite. Returns (exit code, output); code is None when cancelled, timed out, or the sandbox is unusable."""
-    cmd, container = _test_command(cwd)
-    if cmd is None:
-        return None, "sandbox unavailable: PROWL_SANDBOX=netns needs Linux with unprivileged user namespaces"
-    kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-    # output goes to a file, not a pipe: a full pipe would freeze a chatty suite until the timeout
-    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
-        proc = subprocess.Popen(cmd, cwd=cwd, env=scrubbed_env(), stdout=log, stderr=subprocess.STDOUT, **kw)
-        deadline = time.time() + TEST_TIMEOUT_S
-        try:
-            while proc.poll() is None:
-                if killed():
-                    _stop(proc, container)
-                    return None, "cancelled by kill switch"
-                if time.time() > deadline:
-                    _stop(proc, container)
-                    return None, f"tests timed out after {TEST_TIMEOUT_S}s"
-                time.sleep(0.2)
-        except BaseException:  # Ctrl+C: never leave an orphaned test process or container behind
-            _stop(proc, container)
-            raise
-        log.seek(0)
-        out = log.read()
+    if not is_live(run_epoch):
+        return None, "cancelled by kill switch"
+    mode = sandbox()
+    if os.getenv("PROWL_SANDBOX_STRICT", "").strip() == "1" and mode == "host":
+        return None, "sandbox unavailable: PROWL_SANDBOX_STRICT=1 forbids host execution"
+    with tempfile.TemporaryDirectory(prefix="prowl-home-") as home_tmp:
+        home_dir = Path(home_tmp)
+        cmd, container = _test_command(cwd, home_dir=home_dir)
+        if cmd is None:
+            return None, "sandbox unavailable: PROWL_SANDBOX=netns needs Linux with unprivileged user namespaces"
+        kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+        env = os.environ.copy() if mode == "docker" else scrubbed_env(home_dir)
+        # output goes to a file, not a pipe: a full pipe would freeze a chatty suite until the timeout
+        with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
+            proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, **kw)
+            job = _win_assign_job(proc)
+            deadline = time.time() + TEST_TIMEOUT_S
+            try:
+                while proc.poll() is None:
+                    if not is_live(run_epoch):
+                        _stop(proc, container, job=job)
+                        return None, "cancelled by kill switch"
+                    if time.time() > deadline:
+                        _stop(proc, container, job=job)
+                        return None, f"tests timed out after {TEST_TIMEOUT_S}s"
+                    time.sleep(0.01)
+            except BaseException:  # Ctrl+C: never leave an orphaned test process or container behind
+                _stop(proc, container, job=job)
+                raise
+            finally:
+                if job and os.name == "nt":
+                    try:
+                        ctypes.windll.kernel32.CloseHandle(job)
+                    except OSError:
+                        pass
+            log.seek(0)
+            out = log.read()
     if container and proc.returncode == 125:  # docker itself failed (daemon down, image missing): not a test result
         return None, f"sandbox unavailable: {out.strip()[-400:]} (run `python -m prowl sandbox`, or PROWL_SANDBOX=host)"
     return proc.returncode, out
@@ -223,27 +429,30 @@ def checkout(repo: Path, ref: str, dst: Path) -> None:
     tmp = dst.with_name(dst.name + "-src")
     subprocess.run([*GIT, "-C", str(repo), "worktree", "add", "-q", "--detach", str(tmp), ref], check=True, capture_output=True)
     try:
-        shutil.copytree(tmp, dst, ignore=IGNORE)
+        _copy_tree(tmp, dst)
     finally:
         subprocess.run([*GIT, "-C", str(repo), "worktree", "remove", "--force", str(tmp)], capture_output=True)
 
 
 class Workspace:
     def __init__(self, repo: Path, run_dir: Path, run_id: str, event_text: str = "", ref: str | None = None,
-                 obs_limit: int = 12_000, allow_fix: bool = True, review_base: str | None = None):
+                 obs_limit: int = 12_000, allow_fix: bool = True, review_base: str | None = None,
+                 run_epoch: int | None = None, untrusted_pr: bool = False):
         """allow_fix=False is review mode (pull requests): propose_fix is refused, push_fixup is allowed.
         review_base is the commit the PR branched from, so line comments can be checked against the PR's diff."""
         self.repo = repo.resolve()
         self.run_id, self.event_text, self.ref = run_id, event_text, ref
         self.obs_limit, self.allow_fix, self.review_base = obs_limit, allow_fix, review_base
+        self.run_epoch = run_epoch
+        self._untrusted_exec = untrusted_pr or (not allow_fix)
         self.run_dir = run_dir
         self.base = run_dir / "base"   # untouched snapshot, for diffs
         self.ws = run_dir / "workspace"  # where the agent works
         if ref:
             checkout(self.repo, ref, self.base)
         else:
-            shutil.copytree(self.repo, self.base, ignore=IGNORE)
-        shutil.copytree(self.base, self.ws)
+            _copy_tree(self.repo, self.base)
+        _copy_tree(self.base, self.ws)
         self.tests_passed_at: str | None = None
         self.last_test: tuple[str, int, set[str]] | None = None  # (workspace hash, exit code, failed tests)
         self._baseline: tuple[int | None, set[str]] | None = None
@@ -324,7 +533,10 @@ class Workspace:
     # ---- workspace-changing tools ---------------------------------------
     def edit_file(self, path: str, old_text: str, new_text: str) -> str:
         p = guard.resolve(self.ws, path)
+        resolved_rel = p.relative_to(self.ws.resolve()).as_posix()
         guard.check_edit(path, new_text)
+        if resolved_rel != path.replace("\\", "/").removeprefix("./"):
+            guard.check_edit(resolved_rel, new_text)
         if not old_text:
             if p.exists():
                 return "error: file exists; pass old_text to replace part of it"
@@ -340,7 +552,7 @@ class Workspace:
 
     def run_tests(self) -> str:
         snapshot = tree_hash(self.ws)
-        code, out = run_pytest(self.ws)
+        code, out = run_pytest(self.ws, run_epoch=self.run_epoch, untrusted=self._untrusted_exec)
         if code is None:
             return out
         self.seen.append(out[-6000:])
@@ -395,29 +607,33 @@ class Workspace:
         subprocess.run([*GIT, "-C", str(self.repo), "worktree", "add", "-q", "-b", branch, str(wt), self.ref or "HEAD"],
                        check=True, capture_output=True)
         aborted = False
+        committed = False
         try:
             for rel in changed:
                 src, dst = self.ws / rel, wt / rel
+                if src.is_symlink():
+                    raise guard.Blocked(f"policy: cannot commit symlink {rel}")
                 if src.exists():
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(src, dst)
                 else:
                     dst.unlink(missing_ok=True)
             subprocess.run([*GIT, "-C", str(wt), "add", "-A"], check=True, capture_output=True)
-            aborted = killed()  # last check before the one step that cannot be taken back
+            aborted = not is_live(self.run_epoch)  # last check before the one step that cannot be taken back
             if not aborted:
                 subprocess.run([*GIT, "-C", str(wt), "commit", "-q", "-m", f"{title}\n\n{body}\n\nOpened by prOwl (AI agent)."],
                                check=True, capture_output=True)
+                committed = True
         finally:
             subprocess.run([*GIT, "-C", str(self.repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
+            if not committed:
+                subprocess.run([*GIT, "-C", str(self.repo), "branch", "-D", branch], capture_output=True)
         if aborted:
-            subprocess.run([*GIT, "-C", str(self.repo), "branch", "-D", branch], capture_output=True)
             raise Cancelled("kill switch engaged; the fix was not committed and the branch was removed")
         return True
 
     def _halt_if_killed(self, action: str) -> None:
-        if killed():
-            raise Cancelled(f"kill switch engaged; {action} stopped before writing anything")
+        assert_live(self.run_epoch, action)
 
     def _scrub(self, *parts: str) -> tuple[list[str], str]:
         """Outbound text: refuse credentials, and redact opaque tokens echoed from anything untrusted the agent read."""
@@ -503,8 +719,8 @@ class Workspace:
             copy = self.run_dir / "baseline"
             if copy.exists():
                 shutil.rmtree(copy, ignore_errors=True)
-            shutil.copytree(self.base, copy, ignore=IGNORE)
-            code, out = run_pytest(copy)
+            _copy_tree(self.base, copy)
+            code, out = run_pytest(copy, run_epoch=self.run_epoch, untrusted=self._untrusted_exec)
             self._baseline = (code, failed_tests(out))
         return self._baseline
 
