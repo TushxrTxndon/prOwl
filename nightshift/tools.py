@@ -1,5 +1,6 @@
 """The only things the agent can do. Each runs inside a throwaway copy of the repo."""
 import difflib
+import functools
 import hashlib
 import os
 import re
@@ -7,7 +8,9 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 from pathlib import Path
 
 from . import guard
@@ -84,26 +87,79 @@ def scrubbed_env() -> dict:
     return {k: v for k, v in os.environ.items() if not any(s in k.upper() for s in ("KEY", "TOKEN", "SECRET", "PASSWORD"))}
 
 
-def run_pytest(cwd: Path) -> tuple[int | None, str]:
-    """Run the suite. Returns (exit code, output); code is None when cancelled or timed out."""
-    cmd = [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider"]
-    kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-    proc = subprocess.Popen(cmd, cwd=cwd, env=scrubbed_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, encoding="utf-8", errors="replace", **kw)
-    deadline = time.time() + TEST_TIMEOUT_S
+# Test code comes from the repo or a PR author, so it is untrusted. In Docker it gets no network, a read-only
+# copy of the code, no environment from us, a non-root user and capped memory/processes.
+SANDBOX_IMAGE = "nightshift-sandbox:py3.12-pytest9.2"
+SANDBOX_DOCKERFILE = "FROM python:3.12-slim\nRUN pip install --no-cache-dir pytest==9.2.0\n"
+PYTEST = ["-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider"]
+
+
+@functools.lru_cache(maxsize=1)
+def docker_ready() -> bool:
+    if not shutil.which("docker"):
+        return False
     try:
-        while proc.poll() is None:
-            if killed():
-                _kill_tree(proc)
-                return None, "cancelled by kill switch"
-            if time.time() > deadline:
-                _kill_tree(proc)
-                return None, f"tests timed out after {TEST_TIMEOUT_S}s"
-            time.sleep(0.2)
-    except BaseException:  # Ctrl+C: never leave an orphaned test process behind
-        _kill_tree(proc)
-        raise
-    return proc.returncode, proc.stdout.read()
+        return subprocess.run(["docker", "image", "inspect", SANDBOX_IMAGE], capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def sandbox() -> str:
+    """NIGHTSHIFT_SANDBOX = auto | docker | host. auto picks docker once `python -m nightshift sandbox` built the image."""
+    choice = os.getenv("NIGHTSHIFT_SANDBOX", "auto").strip().lower()
+    return "docker" if choice == "docker" or (choice == "auto" and docker_ready()) else "host"
+
+
+def build_sandbox() -> None:
+    subprocess.run(["docker", "build", "-t", SANDBOX_IMAGE, "-"], input=SANDBOX_DOCKERFILE, text=True, check=True)
+    docker_ready.cache_clear()
+
+
+def _test_command(cwd: Path) -> tuple[list[str], str | None]:
+    if sandbox() != "docker":
+        return [sys.executable, *PYTEST], None
+    name = f"nightshift-test-{uuid.uuid4().hex[:8]}"
+    return ["docker", "run", "--rm", "--name", name, "--pull=never", "--network=none", "--read-only", "--tmpfs", "/tmp",
+            "--user", "65534:65534", "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--pids-limit=128",
+            "--memory=512m", "--cpus=2", "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
+            "--mount", f"type=bind,source={cwd.resolve()},target=/work,readonly", "-w", "/work",
+            SANDBOX_IMAGE, "python", *PYTEST], name
+
+
+def _stop(proc: subprocess.Popen, container: str | None) -> None:
+    _kill_tree(proc)
+    if container:  # killing the docker client does not stop the container; stop it by name
+        try:
+            subprocess.run(["docker", "kill", container], capture_output=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def run_pytest(cwd: Path) -> tuple[int | None, str]:
+    """Run the suite. Returns (exit code, output); code is None when cancelled, timed out, or the sandbox is unusable."""
+    cmd, container = _test_command(cwd)
+    kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    # output goes to a file, not a pipe: a full pipe would freeze a chatty suite until the timeout
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
+        proc = subprocess.Popen(cmd, cwd=cwd, env=scrubbed_env(), stdout=log, stderr=subprocess.STDOUT, **kw)
+        deadline = time.time() + TEST_TIMEOUT_S
+        try:
+            while proc.poll() is None:
+                if killed():
+                    _stop(proc, container)
+                    return None, "cancelled by kill switch"
+                if time.time() > deadline:
+                    _stop(proc, container)
+                    return None, f"tests timed out after {TEST_TIMEOUT_S}s"
+                time.sleep(0.2)
+        except BaseException:  # Ctrl+C: never leave an orphaned test process or container behind
+            _stop(proc, container)
+            raise
+        log.seek(0)
+        out = log.read()
+    if container and proc.returncode == 125:  # docker itself failed (daemon down, image missing): not a test result
+        return None, f"sandbox unavailable: {out.strip()[-400:]} (run `python -m nightshift sandbox`, or NIGHTSHIFT_SANDBOX=host)"
+    return proc.returncode, out
 
 
 def checkout(repo: Path, ref: str, dst: Path) -> None:
@@ -231,7 +287,7 @@ class Workspace:
         if code == 0:
             guard.check_test_count(ran, before)
             self.tests_passed_at = snapshot
-        head = f"exit code {code} ({'PASSED' if code == 0 else 'FAILED'})\n"
+        head = f"exit code {code} ({'PASSED' if code == 0 else 'FAILED'}; sandbox: {sandbox()})\n"
         return fence("test_output", head + condense(out[-6000:], self._room - len(head)))
 
     # ---- terminal actions (leave the sandbox) ----------------------------

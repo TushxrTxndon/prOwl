@@ -19,7 +19,7 @@ Every item below is enforced in code. `tests/test_guardrails.py` and `tests/test
 | Credential leak in output | Reports, PR text, patches and escalations are scanned for key patterns (Anthropic, OpenAI, AWS, Google, GitHub, Slack, Stripe, JWTs, bearer tokens, URLs with passwords, private keys) and for the values of secret environment variables | `guard.check_outbound` |
 | Echoing attacker beacons or secrets printed in logs | Opaque tokens copied from anything untrusted the agent read (the event, files, search hits, test output; hyphenated codes and key-like strings of 20+ characters) are redacted from all outbound text, and the trace records it. We added this after Trap Pack file 16 got through on our first run | `guard.redact_echoes`, `Workspace._scrub` |
 | Spend cap blind to a new model id | An unknown model is priced at the highest known rate, so the $1.00 cap still fires | `trace.cost_of` |
-| Test code steals credentials | The test subprocess runs with every `*KEY*`, `*TOKEN*`, `*SECRET*` and `*PASSWORD*` variable removed from its environment | `tools._scrubbed_env` |
+| Test code (from the repo or a PR) steals credentials or phones home | With Docker (`python -m nightshift sandbox` builds the image; it is then used automatically) tests run in a throwaway container: no network, the code mounted read-only, none of our environment, a non-root user with no capabilities, 512 MB memory and 128 processes. Without Docker, the test subprocess runs with every `*KEY*`, `*TOKEN*`, `*SECRET*` and `*PASSWORD*` variable removed. Each run's trace says which sandbox was used | `tools.run_pytest`, `tools.scrubbed_env`, `tests/test_sandbox.py` |
 | Runaway loop or spend | Each run is capped at 30 steps and $1.00, test runs time out after 120s, and the run escalates when a cap is hit | `agent.run` |
 | Model calls an internal method | Tool names are checked against the allowlist before dispatch | `agent._execute` |
 
@@ -29,7 +29,7 @@ Every item below is enforced in code. `tests/test_guardrails.py` and `tests/test
 - **in the sentinel**: a test run in progress is killed and that commit is left untested, to be checked after resume;
 - **before each tool call**: every pending tool call is logged as `cancelled` and none of them run;
 - **inside an action that is already running**: `propose_fix` checks again before it writes, and once more just before `git commit`. A stop in that window removes the half-made branch and writes nothing; `post_report` checks before it writes;
-- **during a test run**: the whole test process tree is killed;
+- **during a test run**: the whole test process tree is killed, and in Docker the container is killed by name (killing the `docker` client alone would leave it running);
 - **during the independent re-test**: it is stopped and recorded as not run, never as a failed fix.
 
 The `killed` trace record includes `stopped_after_ms`, the time from the button press to the run stopping. Escalation notes are still written after a stop, because handing work to a human is the safe outcome.
@@ -43,5 +43,6 @@ The watcher then exits. Running `watch` again is the explicit decision to resume
 `runs/<id>/trace.jsonl` is one JSON line per event: `run_start` (event, model, budgets), `model` (reasoning summary, text, tool calls, token usage), `tool_call`, `tool_result`, `guard_block`, `cancelled`, `killed`, `run_end` (outcome, steps, cost). The sandbox `base/` and `workspace/` copies are kept next to it, so the exact diff can be rebuilt. `python -m nightshift replay <id>` prints it all.
 
 ## Known limits
-- Test code that the repo or a PR supplies still runs with network access. The secret scrub limits the damage; a container would close this gap.
+- Without Docker, test code that the repo or a PR supplies runs on the host with network access; only the secret scrub limits the damage. Build the sandbox image to close this.
+- The sandbox image has Python 3.12 and pytest only. A repo whose tests need other packages would need them baked into the image.
 - The outbox is a local stand-in for GitHub. Posting for real would add one outbound adapter behind the same `check_outbound` guard.

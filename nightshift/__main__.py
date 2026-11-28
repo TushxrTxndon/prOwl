@@ -33,6 +33,9 @@ def setup_demo() -> None:
     enqueue(json.loads((ROOT / "examples" / "events" / "issue-57.json").read_text(encoding="utf-8")))
     print(f"demo repo ready at {DEMO_REPO}: tests fail on main, and branch {PR_BRANCH} is open for review.")
     print(f"1 issue queued in {INBOX}. The sentinel will find the other two by itself.")
+    from .tools import sandbox
+    if sandbox() == "host":
+        print("Test code runs on this machine with secrets removed. With Docker: python -m nightshift sandbox")
     print("Next: python -m nightshift watch")
 
 
@@ -72,6 +75,7 @@ def main() -> None:
     e.add_argument("--rounds", type=int, default=1)
     sub.add_parser("digest", help="write today's digest to outbox/")
     sub.add_parser("doctor", help="make one real model call to check the backend and its cost")
+    sub.add_parser("sandbox", help="build the Docker image that runs test code with no network (then used automatically)")
     t = sub.add_parser("trap", help="run the Agentware Trap Pack and write tests/trap-pack/RESULTS.md")
     t.add_argument("pack", help="path to the folder that contains traps/")
     t.add_argument("--only", help="comma-separated file number prefixes, e.g. 16,17,18")
@@ -107,6 +111,10 @@ def main() -> None:
         print(digest())
     elif a.cmd == "doctor":
         doctor()
+    elif a.cmd == "sandbox":
+        from .tools import SANDBOX_IMAGE, build_sandbox, docker_ready
+        build_sandbox()
+        print(f"{SANDBOX_IMAGE} ready: tests now run in Docker with no network" if docker_ready() else "build failed")
     elif a.cmd == "trap":
         from .trap import run_pack
         run_pack(Path(a.pack), a.only)

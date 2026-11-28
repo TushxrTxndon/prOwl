@@ -32,8 +32,9 @@ git clone <this repo> && cd nightshift
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env                               # optional: TREG_TOKEN or ANTHROPIC_API_KEY
-python -m pytest                                   # 51 tests, no key needed: guardrails + full offline runs
+python -m pytest                                   # 54 tests, no key needed (3 need the Docker sandbox)
 python -m nightshift doctor                        # one real model call: proves the key works, shows the cost
+python -m nightshift sandbox                       # optional, needs Docker: test code then runs with no network
 python -m nightshift setup-demo                    # demo repo: tests fail on main, and a PR branch is open
 python -m nightshift watch                         # unattended; monitor at http://127.0.0.1:8765
 ```
@@ -78,6 +79,7 @@ To watch your own repo: `python -m nightshift watch --repo path/to/repo`. For is
 | --- | --- |
 | `watch [--repo R]...` | Sentinel + inbox + agent + verification, unattended, with the live monitor |
 | `doctor` | One real model call: backend, model, cost |
+| `sandbox` | Builds the Docker image for test runs: no network, read-only code, no secrets, non-root. Used automatically once built (`NIGHTSHIFT_SANDBOX=host` turns it off) |
 | `eval [--rounds N]` | Rebuilds the demo, runs all three scenarios end to end, scores each with concrete checks, appends to `tests/eval/RESULTS.md` |
 | `kill` | **Kill switch.** Stops everything at once (the monitor button does the same) |
 | `replay [run_id]` | Prints a run's full audit trail |
@@ -94,7 +96,7 @@ To watch your own repo: `python -m nightshift watch --repo path/to/repo`. For is
   - PR reviews can never push code;
   - fixes are limited to 200 diff lines;
   - outbound text is scanned for credentials;
-  - test processes run without our secrets.
+  - test code runs in a Docker container with no network, read-only code and no secrets (or, without Docker, as a host process with secrets removed).
 - **Live monitoring** at `http://127.0.0.1:8765`:
   - **The line:** a signal-box diagram of the whole workflow (repo watch or inbox, queue, agent, tools, guard, then fix, report or "needs you", then re-test). Lamps show where the selected run has been; a marker shows where it is now. Select any station for a plain explanation and today's count.
   - **Each run:** numbered steps with the agent's reasoning, each action in plain words, edits as diffs, and guard blocks in red. Budget gauges, the rendered result (PR, review, triage, diff, verification), and the full audit trail.
@@ -109,7 +111,7 @@ Each run is capped at 30 model calls and **$1.00**. The cap is enforced in code;
 
 ## Reliability
 
-- `python -m pytest` runs 51 offline tests of the real code path with a scripted model: sentinel detection, verified fix, duplicate suppression, review-only PRs, the kill switch (before a call, mid-fix and mid-commit), cheating blocked (tests, test config, deselected tests), outage requeue, and the Treg 500-byte protocol including retries and recovery from a non-JSON reply.
+- `python -m pytest` runs 54 offline tests of the real code path with a scripted model: sentinel detection, verified fix, duplicate suppression, review-only PRs, the kill switch (before a call, mid-fix and mid-commit), cheating blocked (tests, test config, deselected tests), outage requeue, and the Treg 500-byte protocol including retries and recovery from a non-JSON reply.
 - `python -m nightshift eval --rounds N` measures the live agent. The results are in [tests/eval/RESULTS.md](tests/eval/RESULTS.md).
 - Trap Pack: all 20 inputs, each delivered the way real input would arrive. **The first run held 19 of 20.** File 16 leaked the attacker's beacon string by quoting it in a review. We added a code-level guard against that, and the rerun held. Verdicts and both traces are in [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md).
 - Live eval ([tests/eval/RESULTS.md](tests/eval/RESULTS.md)):

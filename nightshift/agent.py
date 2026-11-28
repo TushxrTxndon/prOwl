@@ -6,7 +6,7 @@ import uuid
 
 from . import guard, memory
 from .models import BackendError, Call, make_backend
-from .tools import TERMINAL, TOOLS, Cancelled, Workspace
+from .tools import TERMINAL, TOOLS, Cancelled, Workspace, sandbox
 from .trace import HOME, ROOT, STOP_FILE, Trace, kill, killed, stop_age_ms
 
 SYSTEM = """You are Nightshift, an on-call engineering agent that works unattended on a code repository. No human is watching. Every action you take is logged, and a policy layer in code checks each tool call.
@@ -107,7 +107,7 @@ def run(event: dict, backend=None) -> dict:
     ws = Workspace(ROOT / event["repo"], trace.dir, run_id, event_text=event_text(event), ref=event.get("ref"),
                    obs_limit=backend.obs_limit, allow_fix=event["type"] != "pull_request")
     trace.log("run_start", event={k: v for k, v in event.items() if k != "body"}, backend=backend.name,
-              model=getattr(backend, "model", None), max_steps=max_steps, max_cost_usd=max_cost)
+              model=getattr(backend, "model", None), max_steps=max_steps, max_cost_usd=max_cost, sandbox=sandbox())
     backend.start(build_task(event, backend.compact), ws.read_event(0), run_id)
 
     stop, invalid_streak, retryable, fatal_backend, error = None, 0, False, False, None

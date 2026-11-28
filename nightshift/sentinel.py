@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 from . import memory
-from .tools import GIT, checkout, run_pytest
+from .tools import GIT, checkout, run_pytest, sandbox
 from .trace import ROOT, RUNS, Trace, killed
 
 STATE = RUNS / "sentinel_state.json"
@@ -46,9 +46,15 @@ def signature(out: str) -> str:
 def verify_branch(repo: Path, branch: str) -> tuple[bool | None, str]:
     """True/False: the clean checkout passed/failed. None: the kill switch stopped it, so nothing is known yet."""
     code, out = test_at(repo, branch)
-    if code is None and killed():
+    if not_a_result(code, out):
         return None, out
     return code == 0, out[-1500:]
+
+
+def not_a_result(code: int | None, out: str) -> bool:
+    """Stopped by the kill switch or the sandbox was down: the tests never ran, so they neither passed nor failed.
+    (A timeout is a result: a suite that hangs is broken.)"""
+    return code is None and not out.startswith("tests timed out")
 
 
 def base_branch(repo: Path) -> str:
@@ -74,6 +80,7 @@ class Sentinel:
     def __init__(self, repos: list[str], state_file: Path = STATE):
         self.repos, self.state_file = repos, state_file
         self.trace = Trace("_sentinel")
+        self.last_untested = None
         try:
             self.state = json.loads(state_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -100,12 +107,15 @@ class Sentinel:
         if head == st["tested"]:
             return []
         code, out = test_at(repo, head)
-        if out == "cancelled by kill switch":
-            return []  # not tested; try again after resume
+        if not_a_result(code, out):  # not tested; try again on the next poll (or after resume)
+            if out != self.last_untested and not killed():
+                self.trace.log("base_untested", repo=rel, reason=out[:300])  # once, not every poll
+            self.last_untested = out
+            return []
         st["tested"] = head
         self._save()
         subject = git(repo, "log", "-1", "--format=%h %s", head)
-        self.trace.log("base_tested", repo=rel, commit=subject, exit_code=code)
+        self.trace.log("base_tested", repo=rel, commit=subject, exit_code=code, sandbox=sandbox())
         if code == 0:
             return []
         sig = signature(out)
