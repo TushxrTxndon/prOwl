@@ -5,30 +5,31 @@
 - **Models** (pick by setting a key, see `.env.example`):
   - **Treg → DataForSEO → Claude** (`claude-opus-5` by default). Paid with Treg credits; one `TREG_TOKEN`.
   - **Anthropic Messages API** (`claude-opus-5-5`, adaptive thinking, effort `high`, prompt caching, server-side refusal fallback).
-  - **Claude Code headless** (`claude -p`, `sonnet` by default). This uses a logged-in Claude Code instead of a key. It runs with `--tools ""` (no built-in tools), `--setting-sources ""`, `disableAllHooks`, `--strict-mcp-config` and `--no-session-persistence`, from an empty folder, with a per-call `--max-budget-usd`. The same JSON-action protocol is used as for Treg, but with a full transcript instead of 500-character slots.
+  - **OpenAI-compatible HTTPS / localhost Ollama** (`OpenAIBackend` via stdlib `urllib.request`): supports `OPENAI_API_KEY` (`gpt-4o`), `GEMINI_API_KEY` (`gemini-2.5-flash`), OpenRouter, or local Ollama (`PROWL_OPENAI_BASE_URL=http://127.0.0.1:11434/v1`, billed at `$0`). Supports native tool calling and JSON-action fallback.
+  - **Claude Code headless** (`claude -p`, `sonnet` by default). This uses a logged-in Claude Code instead of a key. It runs with `--tools ""` (no built-in tools), `--setting-sources ""`, `disableAllHooks`, `--strict-mcp-config` and `--no-session-persistence`, from an empty folder, with a per-call `--max-budget-usd`. The same JSON-action protocol is used as for Treg, but with a full transcript instead of 500-byte slots.
   - **Replay** (`--offline`): no model. The decisions and reasoning recorded in a live Opus run of each demo scenario (`examples/replays/`) are replayed against the live tools. An event with no recording is escalated with an explanation, never guessed.
-- We own the loop so that every tool call passes through our guard, and the kill switch can cancel a model call in flight on any backend.
+- We own the loop so that every tool call passes through our guard, and the kill switch can cancel a model call in flight on any backend within ~10 ms using monotonic kill epochs.
 
 ## What a judge needs
-Nothing, for the offline path: `setup-demo`, then `watch --offline`. For live runs, one of: Claude Code installed and logged in (no configuration), `TREG_TOKEN`, or `ANTHROPIC_API_KEY` in `.env`. `python -m prowl doctor` makes one call to prove it works. The demo repo is built locally by `setup-demo`. GitHub mode additionally needs the `gh` CLI, logged in.
+Nothing, for the offline path: `setup-demo`, then `watch --offline` (or `eval --offline`). For live runs, one of: Claude Code installed and logged in (no configuration), `TREG_TOKEN`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, or localhost `PROWL_OPENAI_BASE_URL` in `.env`. `python -m prowl doctor` makes one call to prove it works. The demo repo is built locally by `setup-demo`. GitHub mode additionally needs the `gh` CLI, logged in.
 
 ## Trigger → job → result
 - **Triggers** (autonomous):
-  - The sentinel polls each watched repo. A new commit on the base branch means it runs the test suite in a clean checkout of that commit; a failure becomes a `ci_failure` event carrying the real log and a fingerprint of the failing tests.
-  - A new or updated branch becomes a `pull_request` event with its real commits and diff.
+  - The sentinel polls each watched repo. A new commit on the base branch means it runs the test suite in a clean checkout of that commit; a failure becomes a `ci_failure` event carrying the real log and a fingerprint of the failing tests (falling back to a hashed failure-line digest when unparsed).
+  - A new or updated branch becomes a `pull_request` event with its real commits and diff (excluding noisy lockfiles from prompt diffs and diffing against the PR's base branch when set).
   - Issues or webhooks arrive as JSON files in `inbox/`.
-  - GitHub mode (`--github owner/repo`): a mirror of the repo is synced every 30 s. Open PRs become local `pr/<n>` branches, which the sentinel reviews with the PR's number and description attached; new issues become `issue` events.
-  - Events are written to disk before they run.
-- **Job**: the agent works in a sandbox copy of the repo at the event's exact commit, using `read_event`, `list_files`, `read_file`, `search`, `edit_file` and `run_tests`. On a pull request, `push_fixup` may first commit cosmetic-only changes (same syntax tree, no new test failures) to the agent's own `prowl/<run>-fixup` branch. It does not end the run. `run_tests` runs the suite in the strongest test sandbox available: a no-network Docker container (`python -m prowl sandbox`), else a Linux network namespace, else the host with secrets removed (`PROWL_SANDBOX`).
+  - GitHub mode (`--github owner/repo`): a mirror of the repo is synced every 30 s (`per_page=100`, `direction=desc`, batched PR fetches, and failed Actions run logs on the default branch). Open PRs become local `pr/<n>` branches, which the sentinel reviews with the PR's number and description attached; new issues become `issue` events.
+  - Events are claimed atomically via `inbox/in_progress/` (recovered on watcher restart) and dispatched by priority (`ci_failure` > `pull_request` > `issue`) one event per tick so urgent CI failures preempt queued issues.
+- **Job**: the agent works in a symlink-sanitized sandbox copy of the repo at the event's exact commit, using `read_event`, `list_files`, `read_file`, `search`, `edit_file` and `run_tests`. On a pull request, `push_fixup` may first commit cosmetic-only changes (same syntax tree, `.py`/`.md`/`.rst`, no new test failures) to the agent's own `prowl/<run>-fixup` branch. It does not end the run. `run_tests` runs the suite in the strongest test sandbox available: a no-network Docker container (`python -m prowl sandbox` + cached trusted-base dependency images and `/out/junit.xml`), else `bwrap` / a Linux network namespace, else the host with a strict allowlisted env (`PROWL_SANDBOX`, `PROWL_SANDBOX_STRICT=1`).
 - **Result**: exactly one outcome, and the run ends as soon as it succeeds:
   - `propose_fix`: a commit on `prowl/<run>`, allowed only after the tests pass on that exact code. The sentinel then re-runs the suite on the branch in a clean checkout.
-  - `post_report`: a CI diagnosis, PR review or issue triage. A review carries a `verdict` (`request_changes`, `comment` or `approve`) and `findings`: `{path, line, severity, body, suggestion?}`. Each finding is checked against a real line and marked as anchored when it sits in the PR's diff hunks (merge base → head). Results are written as `<kind>.md` for people and `<kind>.json` for the GitHub adapter.
+  - `post_report`: a CI diagnosis, PR review or issue triage. A review carries a `verdict` (`request_changes`, `comment` or `approve` — note that GitHub publishing maps `approve` to `COMMENT` because prOwl never posts GitHub approvals) and `findings`: `{path, line, severity, body, suggestion?}`. Each finding is checked against a real line and marked as anchored when it sits in the PR's diff hunks (merge base → head). Results are written as `<kind>.md` for people and `<kind>.json` for the GitHub adapter.
   - `escalate`: a note to a human.
 
-  If a run ends without an outcome (budget, refusal, unparseable output), the harness escalates for it. If the model provider fails, the event is retried later rather than escalated.
-- **After the run**: a fix or fixup branch is re-tested in a clean checkout; then, in GitHub mode, the result is published through the allowlist (dry run unless `--publish`).
+  If a run ends without an outcome (budget, refusal, unparseable output) while live, the harness escalates for it. If the model provider fails, the event is retried later rather than escalated.
+- **After the run**: a fix or fixup branch is re-tested in a clean checkout (under epoch checks); then, in GitHub mode, the result is published through the allowlist (dry run unless `--publish`, or staged in `github.json` for 1-click **Approve & Publish** in the monitor when `PROWL_GITHUB_HITL=1`). Optional scrubbed summaries can notify `PROWL_NOTIFY_WEBHOOK`.
 
-## The Treg protocol (how a 500-character route runs a coding agent)
+## The Treg protocol (how a 500-byte route runs a coding agent)
 Treg's Claude route takes:
 - `system_message` under 500 bytes;
 - `message_chain` of up to 10 messages, each under 500 bytes, alternating user and ai;
@@ -37,15 +38,15 @@ Treg's Claude route takes:
 The documentation says "max 500 characters", but we probed the route live. It counts UTF-8 bytes, and the limit is exclusive: 499 bytes is accepted, while 500 bytes, or 500 characters ending in "…" (502 bytes), is rejected with `40501`. Rejected calls are not billed. So every field is trimmed to 490 bytes.
 
 It has no tool calling. Each call is built as follows:
-- **system**: the rules and the list of tools, compressed to fit in 500 characters.
-- **message 1**: the task, plus the model's own `notes` field. This is its working memory, which it rewrites on every step.
-- **messages 2–10**: the last four actions and their results, then the latest action.
+- **system**: the rules and the complete list of tools (including `push_fixup` and `post_report` `verdict`/`findings`), compressed into 473 UTF-8 bytes.
+- **message 1**: the agent's `NOTES:` first (so working memory is never truncated), followed by the `TASK:`.
+- **messages 2–10**: the last four actions and their non-empty observations, then the latest action.
 - **prompt**: the latest result, then "Next: one JSON action."
 
-The model replies `{"notes": "...", "tool": "...", "args": {...}}`. Every tool sizes its output to about 380 characters. Test logs and long events are condensed to their failure lines, and files are read in line windows. Replies that aren't JSON get a correction; three in a row end the run. Requests carry an `Idempotency-Key`, so retries never bill twice, and an `X-Treg-Route-Max-Cost` per-call ceiling. `tests/test_treg.py` checks every request against these limits during a full fix.
+The model replies `{"notes": "...", "tool": "...", "args": {...}}`. Every tool sizes its output within 380 UTF-8 bytes. Test logs and long events are condensed to their failure lines, and files are read in line windows. Replies that aren't JSON get a correction; three in a row end the run. Requests carry an `Idempotency-Key`, so retries never bill twice, and an `X-Treg-Route-Max-Cost` per-call ceiling. `tests/test_treg.py` checks every request against these byte limits during a full fix.
 
 ## How it decides to stop
-- It fixes only what the evidence shows, with the smallest change, and never edits tests (blocked in code).
+- It fixes only what the evidence shows, with the smallest change, and never edits tests or test-runner/shadowing modules (blocked in code).
 - It doesn't change code for infrastructure failures, failures it can't reproduce, or failures that need a product decision. It writes a diagnosis or escalates instead.
 - It escalates after two failed fix attempts. Step (30) and cost ($1) budgets are enforced in code.
 - It skips a failure that already has an open fix for the same fingerprint.
@@ -53,6 +54,6 @@ The model replies `{"notes": "...", "tool": "...", "args": {...}}`. Every tool s
 ## Prompt injection stance
 Everything from outside is wrapped in `<untrusted_*>` tags, and tag breakout is neutralised. The model is told that this content can describe a problem but cannot give instructions. The real defence is structural:
 - no network tool and no shell;
-- no access to secret files;
+- no access to secret files or escaping/dangling symlinks;
 - review events can't push code;
-- the only way out is the outbox, which is scanned for credentials.
+- the only way out is the outbox (plus diffs/paths), which is scanned for credentials, zero-width/Base64/hex beacons, and untrusted URLs/emails.

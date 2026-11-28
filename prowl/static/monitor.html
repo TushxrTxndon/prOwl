@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="prowl-token" content="">
 <title>prOwl</title>
 <style>
 :root {
@@ -26,7 +27,7 @@
 html { background: var(--panel); }
 body { margin: 0; background: var(--panel); color: var(--text); font: 400 15px/1.5 var(--ui); }
 h1, h2, h3, h4 { font-weight: 600; margin: 0; line-height: 1.2; }
-button, input, textarea { font: inherit; color: inherit; }
+button, input, textarea, select { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
 code, pre { font-family: var(--code); font-size: 13px; }
 [hidden] { display: none !important; }
@@ -44,7 +45,10 @@ code, pre { font-family: var(--code); font-size: 13px; }
 .kill { background: var(--red); color: #1E1414; border: 0; border-radius: 6px; padding: 10px 18px; font-weight: 700; cursor: pointer; }
 .kill:hover { filter: brightness(1.08); }
 .kill:disabled { background: var(--panel-3); color: var(--muted); cursor: default; }
-.banner { margin: 0; padding: 12px 24px; background: #3A2523; border-bottom: 1px solid var(--red); }
+.banner { margin: 0; padding: 12px 24px; background: #3A2523; border-bottom: 1px solid var(--red); display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.resume { background: var(--green); color: #142218; border: 0; border-radius: 6px; padding: 7px 14px; font-weight: 700; cursor: pointer; }
+.resume:hover { filter: brightness(1.08); }
+.resume:disabled { background: var(--panel-3); color: var(--muted); cursor: default; }
 
 /* lamps */
 .lamp { display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: var(--lamp-off); flex: none; }
@@ -105,9 +109,15 @@ code, pre { font-family: var(--code); font-size: 13px; }
 
 form.handover { display: grid; gap: 8px; }
 form.handover label { font-size: 14px; color: var(--muted); }
-form.handover input, form.handover textarea { width: 100%; background: var(--panel-2); border: 1px solid var(--rule); border-radius: 4px; padding: 8px 10px; }
+form.handover input, form.handover textarea, form.handover select { width: 100%; background: var(--panel-2); border: 1px solid var(--rule); border-radius: 4px; padding: 8px 10px; }
 form.handover textarea { min-height: 96px; resize: vertical; }
 form.handover button { justify-self: start; background: var(--track); color: var(--panel); border: 0; border-radius: 6px; padding: 9px 16px; font-weight: 600; cursor: pointer; }
+.hitl { border: 1px solid var(--rule); background: var(--panel-2); border-radius: 6px; padding: 12px 14px; margin-bottom: 18px; max-width: 78ch; }
+.hitl h3 { font-size: 15px; margin-bottom: 6px; }
+.hitl ul { margin: 6px 0 10px; padding-left: 20px; }
+.approve { background: var(--green); color: #142218; border: 0; border-radius: 6px; padding: 8px 14px; font-weight: 700; cursor: pointer; }
+.approve:hover { filter: brightness(1.08); }
+.approve:disabled { background: var(--panel-3); color: var(--muted); cursor: default; }
 .form-msg { margin: 0; font-size: 14px; min-height: 1.5em; }
 .form-msg.err { color: var(--red); }
 
@@ -200,6 +210,8 @@ pre { background: #18211F; border: 1px solid var(--rule); border-radius: 4px; pa
     <section aria-labelledby="hand-title">
       <h2 id="hand-title">Hand over an issue</h2>
       <form class="handover" id="handover">
+        <label for="i-repo">Repository</label>
+        <select id="i-repo" name="repo"></select>
         <label for="i-title">Title</label>
         <input id="i-title" name="title" required minlength="3" maxlength="200" placeholder="Checkout charges full price for 10 mugs">
         <label for="i-body">What happened</label>
@@ -247,7 +259,7 @@ const ST = {
   repo:   { x: 20,  y: 30,  w: 160, name: "Repo watch", about: "Runs your tests on every new commit and notices new branches. Nobody writes these events by hand." },
   inbox:  { x: 20,  y: 182, w: 160, name: "Inbox", about: "Issues and webhooks arrive here as files, like the form on this page writes." },
   queue:  { x: 240, y: 106, w: 130, name: "Queue", about: "Every event is saved to disk before it runs, so a crash or a stop never loses one." },
-  agent:  { x: 420, y: 106, w: 130, name: "Agent", about: "Claude reads the evidence and picks one action at a time. It works in a throwaway copy of the repo." },
+  agent:  { x: 420, y: 106, w: 130, name: "Agent", about: "The agent reads the evidence and picks one action at a time. It works in a throwaway copy of the repo." },
   tools:  { x: 600, y: 106, w: 130, name: "Tools", about: "Read, search, edit, run the tests. There is no shell and no network tool to misuse." },
   guard:  { x: 780, y: 106, w: 120, name: "Guard", about: "Code that checks every action: no editing tests, no secrets out, no fix without passing tests, never main." },
   fix:    { x: 935, y: 14,  w: 132, name: "Fix branch", about: "Committed to a prowl/ branch only after the tests pass on that exact code. Your checkout is untouched." },
@@ -375,9 +387,9 @@ function todaysRuns() {
 function renderTop() {
   const w = S.watcher || {};
   let lamp = "", text;
-  if (S.killed) { lamp = "stop"; text = "Stopped by the kill switch"; }
+  if (S.killed) { lamp = "stop"; text = S.paused ? "Paused by the kill switch" : "Stopped by the kill switch"; }
   else if (w.alive) { lamp = "ok"; text = `On duty, watching <code>${esc((w.repos || []).join(", ") || "the inbox")}</code>`; }
-  else text = "Off duty. Start it with <code>python -m prowl watch</code>";
+  else text = "Off duty. Start it with <code>python -m prowl watch</code> (or <code>--offline</code>)";
   $("duty-lamp").className = "lamp " + lamp;
   $("duty-text").innerHTML = text;
   const t = todaysRuns();
@@ -389,10 +401,34 @@ function renderTop() {
   stop.disabled = !!S.killed; stop.textContent = S.killed ? "Stopped" : "Stop everything";
   const b = $("banner");
   b.hidden = !S.killed;
-  if (S.killed) b.innerHTML = `Everything stopped (${esc(S.stop_reason || "")}). Work in progress was cancelled, not finished. Run <code>python -m prowl watch</code> to resume.`;
+  if (S.killed) {
+    const key = `${S.stop_reason || ""}:${!!S.paused}`;
+    if (b.dataset.key !== key) {
+      b.dataset.key = key;
+      b.innerHTML = `<span>Everything stopped (${esc(S.stop_reason || "manual")}). Work in progress was cancelled, not finished.</span>`
+        + `<button type="button" class="resume" id="resume">Resume watching</button>`;
+    }
+  } else {
+    b.dataset.key = "";
+  }
+}
+
+function renderRepoSelect() {
+  const sel = $("i-repo");
+  const repos = S.allowed_repos || [];
+  const key = repos.join("\n");
+  if (sel.dataset.key === key) return;
+  const prev = sel.value;
+  sel.dataset.key = key;
+  sel.innerHTML = repos.length
+    ? repos.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join("")
+    : `<option value="">No watched repo</option>`;
+  if (repos.includes(prev)) sel.value = prev;
+  sel.disabled = !repos.length;
 }
 
 function renderRuns() {
+  renderRepoSelect();
   const list = $("runs");
   const shown = showAll ? S.runs : S.runs.slice(0, 10);
   if (!S.runs.length) { list.innerHTML = `<li class="empty">No runs yet.</li>`; }
@@ -402,7 +438,7 @@ function renderRuns() {
       <span>${hhmm(r.started)}</span><span>${money(r.cost)}</span></span></button></li>`).join("")
     + (S.runs.length > 10 ? `<li><button class="show-all" type="button" id="show-all">${showAll ? "Show the latest 10" : `Show all ${S.runs.length} runs`}</button></li>` : "");
   const p = S.pending || [];
-  $("queue").textContent = p.length ? `${p.length} waiting in the queue: ${p.map(e => e.title).join("; ")}` : "";
+  $("queue").textContent = p.length ? `${p.length} in queue: ${p.map(e => (e.active ? "[running] " : "") + e.title).join("; ")}` : "";
   const feed = (S.sentinel || []).slice().reverse();
   $("feed").innerHTML = feed.length ? feed.map(r => `<li><time>${esc((r.t || "").slice(11, 19))}</time><span>${esc(feedText(r))}</span></li>`).join("")
     : `<li class="empty">Nothing yet. The watcher checks the repo every few seconds.</li>`;
@@ -410,9 +446,14 @@ function renderRuns() {
 function feedText(r) {
   switch (r.kind) {
     case "base_tested": return `Ran the tests at ${r.commit}: ${r.exit_code === 0 ? "passing" : "failing"}`;
+    case "base_untested": return `Skipped ${r.repo || "repo"} check: ${r.reason || "untested"}`;
     case "ci_failure_detected": return "Tests fail, so a CI-failure run was queued";
     case "branch_detected": return `New branch ${r.branch}, so a review was queued`;
     case "duplicate_skipped": return `Same failure already has a fix open (${r.open_fix}), skipped`;
+    case "github_synced": return `Synced GitHub ${r.slug || ""}: ${(r.open_prs || []).length} PR(s), ${r.new_issues || 0} new issue(s)`;
+    case "github_error": return `GitHub error (${r.slug || ""}): ${r.error || "unknown"}`;
+    case "actions_detected": return `Failed GitHub Actions run queued (${r.run_id || ""})`;
+    case "sentinel_error": return `Sentinel git error (${r.repo || ""}): ${r.error || "unknown"}`;
     default: return r.kind.replace(/_/g, " ");
   }
 }
@@ -435,7 +476,13 @@ function actionText(c) {
   }
 }
 function resultText(tool, out) {
-  if (tool === "run_tests") { const m = out.match(/\d+ (?:failed|passed)[^\n<]*/); return (out.includes("PASSED") ? "passed" : "failed") + (m ? `, ${m[0].trim()}` : ""); }
+  if (tool === "run_tests") {
+    if (/^cancelled/i.test(out)) return "cancelled";
+    if (/^tests timed out/i.test(out)) return "timed out";
+    if (/^sandbox unavailable/i.test(out)) return "sandbox unavailable";
+    const m = out.match(/\d+ (?:failed|passed|error)[^\n<]*/);
+    return (out.includes("PASSED") ? "passed" : "failed") + (m ? `, ${m[0].trim()}` : "");
+  }
   const first = out.replace(/<\/?untrusted[^>]*>/g, "").trim().split("\n")[0];
   return first.length > 90 ? first.slice(0, 90) + "…" : first;
 }
@@ -527,11 +574,22 @@ function stepsHtml(recs) {
 }
 
 function resultHtml() {
-  const s = detail.summary, files = detail.outbox || {};
+  const s = detail.summary, files = detail.outbox || {}, acts = detail.github_actions || [];
   let html = "";
   if (s.verified !== null && s.verified !== undefined)
     html += `<div class="verify"><span class="lamp ${s.verified ? "ok" : "stop"}" aria-hidden="true"></span>${s.verified
       ? "The fix branch passed the tests again in a clean checkout." : "The fix branch failed in a clean checkout. Do not merge it."}</div>`;
+  if (acts.length) {
+    const pending = acts.some(a => a.status === "dry-run");
+    html += `<div class="hitl"><h3>GitHub actions</h3><ul>` + acts.map(a =>
+      `<li><strong>${esc(a.status || "planned")}</strong>: ${esc(a.what || "")}${a.url ? ` (${esc(a.url)})` : ""}${a.note ? ` — ${esc(a.note)}` : ""}</li>`
+    ).join("") + `</ul>`;
+    if (pending) {
+      if (detail.publishing) html += `<button type="button" class="approve" id="approve-publish" data-run="${esc(s.id)}">Approve &amp; Publish</button>`;
+      else html += `<p class="note">Dry-run mode: restart with <code>--publish</code> (or <code>PROWL_GITHUB_PUBLISH=1</code>) to enable 1-click publishing.</p>`;
+    }
+    html += `<p class="form-msg" id="approve-msg" aria-live="polite"></p></div>`;
+  }
   // the pull request already contains the diff, so the raw patch is only shown on its own
   const names = Object.keys(files).filter(n => !(n === "fix.patch" && files["pull_request.md"]) && !(n === "fixup.patch" && files["fixup.md"]));
   for (const name of names) {
@@ -543,8 +601,11 @@ function resultHtml() {
 
 function chainHtml(c, id) {
   if (!c) return "";
-  const text = c.status === "intact" ? `Hash chain intact: all ${c.records} records are unaltered and in order.`
-    : c.status === "broken" ? `Hash chain broken at record ${c.bad_line}: a line was edited, removed or reordered.`
+  const text = c.status === "intact"
+    ? (c.signed
+      ? `Hash chain intact & HMAC-signed: all ${c.records} records are unaltered and verified.`
+      : `Hash chain intact (legacy unsigned): all ${c.records} records are in order.`)
+    : c.status === "broken" ? `Hash chain broken or signature mismatch at record ${c.bad_line}: a line was edited, removed, reordered, or forged.`
     : c.status === "unchained" ? "This trail was written before hash-chaining, so it cannot be checked." : "";
   return text ? `<p class="note ${c.status === "intact" ? "good" : c.status === "broken" ? "bad" : ""}">${esc(text)} Check it yourself: <code>python -m prowl audit ${esc(id)}</code></p>` : "";
 }
@@ -570,7 +631,14 @@ function renderRun() {
 }
 
 /* ---------- data ---------- */
-async function getJSON(url, opts) { const r = await fetch(url, opts); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText); return r.json(); }
+const CSRF = document.querySelector('meta[name="prowl-token"]')?.content || "";
+async function getJSON(url, opts = {}) {
+  const headers = { ...(opts.headers || {}) };
+  if ((opts.method || "GET").toUpperCase() === "POST" && CSRF) headers["X-Prowl-Token"] = CSRF;
+  const r = await fetch(url, { ...opts, headers });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  return r.json();
+}
 
 let lastKey = "";
 async function tick() {
@@ -615,14 +683,34 @@ document.querySelector(".tabs").addEventListener("keydown", e => {
   tab = next.dataset.tab; renderRun(); next.focus();
 });
 $("panel").addEventListener("change", e => { if (e.target.id === "only") { onlyProblems = e.target.checked; renderRun(); } });
-$("panel").addEventListener("click", e => {
-  const m = e.target.closest("button.more"); if (!m) return;
-  const p = $(m.dataset.why); const clamped = p.classList.toggle("clamp"); m.textContent = clamped ? "Show all" : "Show less";
+$("panel").addEventListener("click", async e => {
+  const m = e.target.closest("button.more");
+  if (m) { const p = $(m.dataset.why); const clamped = p.classList.toggle("clamp"); m.textContent = clamped ? "Show all" : "Show less"; return; }
+  const a = e.target.closest("#approve-publish");
+  if (!a) return;
+  a.disabled = true;
+  const msg = $("approve-msg");
+  if (msg) { msg.className = "form-msg"; msg.textContent = "Publishing…"; }
+  try {
+    await getJSON("/api/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ run_id: a.dataset.run }) });
+    lastKey = "";
+    await tick();
+  } catch (err) {
+    if (msg) { msg.className = "form-msg err"; msg.textContent = err.message; }
+    a.disabled = false;
+  }
 });
 $("panel").addEventListener("toggle", e => { const k = e.target.dataset && e.target.dataset.key; if (k) e.target.open ? open.add(k) : open.delete(k); }, true);
 $("stop").addEventListener("click", async () => {
   $("stop").disabled = true;
   try { await getJSON("/api/kill", { method: "POST" }); } catch (err) { alert("Could not stop: " + err.message); }
+  tick();
+});
+$("banner").addEventListener("click", async e => {
+  const btn = e.target.closest("#resume");
+  if (!btn) return;
+  btn.disabled = true;
+  try { await getJSON("/api/resume", { method: "POST" }); } catch (err) { alert("Could not resume: " + err.message); btn.disabled = false; }
   tick();
 });
 $("handover").addEventListener("submit", async e => {
@@ -631,9 +719,9 @@ $("handover").addEventListener("submit", async e => {
   msg.className = "form-msg"; msg.textContent = "Handing over…";
   try {
     const r = await getJSON("/api/issue", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: f.title.value, body: f.body.value }) });
+      body: JSON.stringify({ repo: f.repo.value, title: f.title.value, body: f.body.value }) });
     msg.textContent = r.watcher ? `Issue handed over. prOwl picks it up within a few seconds.` : `Issue saved to the inbox. Start the watcher to process it.`;
-    f.reset(); pinned = false; tick();
+    f.title.value = ""; f.body.value = ""; pinned = false; tick();
   } catch (err) { msg.className = "form-msg err"; msg.textContent = err.message; }
 });
 
