@@ -60,3 +60,95 @@ def test_errors_are_classified(backend, msg, fatal):
     with pytest.raises(BackendError) as e:
         backend.next()
     assert e.value.fatal is fatal
+
+
+def test_claude_code_kill_switch_aborts_waiting_process(backend, monkeypatch):
+    import time
+    from prowl import trace
+
+    class HangingProc:
+        def __init__(self, *a, **kw):
+            self.pid = 99999
+
+        def communicate(self, prompt):
+            trace.kill("test abort")
+            time.sleep(2.0)
+            return "", ""
+
+    killed_procs = []
+    monkeypatch.setattr("prowl.models.subprocess.Popen", HangingProc)
+    monkeypatch.setattr("prowl.tools._kill_tree", lambda p: killed_procs.append(p.pid))
+    try:
+        assert backend.next() is None and killed_procs == [99999]
+    finally:
+        trace.clear_kill()
+
+
+def test_anthropic_stream_watchdog_closes_stream_on_kill(monkeypatch):
+    import sys
+    import threading
+    import time
+    import types
+    from prowl import trace
+    from prowl.models import AnthropicBackend
+
+    closed_evt = threading.Event()
+    entered_evt = threading.Event()
+
+    class FakeStream:
+        def __init__(self):
+            self.closed = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def __iter__(self):
+            entered_evt.set()
+            closed_evt.wait(2.0)
+            return iter(())
+
+        def close(self):
+            self.closed = True
+            closed_evt.set()
+
+        def get_final_message(self):
+            raise AssertionError("should not finalize after kill")
+
+    fake_stream = FakeStream()
+
+    class FakeClient:
+        def __init__(self):
+            self.beta = types.SimpleNamespace(messages=types.SimpleNamespace(stream=lambda **kw: fake_stream))
+
+    fake_mod = types.SimpleNamespace(
+        Anthropic=FakeClient,
+        AuthenticationError=type("AuthenticationError", (Exception,), {}),
+        PermissionDeniedError=type("PermissionDeniedError", (Exception,), {}),
+        NotFoundError=type("NotFoundError", (Exception,), {}),
+        BadRequestError=type("BadRequestError", (Exception,), {}),
+        APIError=type("APIError", (Exception,), {}),
+    )
+    monkeypatch.setitem(sys.modules, "anthropic", fake_mod)
+
+    trace.clear_kill()
+    b = AnthropicBackend("claude-opus-5-5", "high", "SYS", [])
+    b.run_epoch = trace.epoch()
+    b.start("Fix", "ev", "r1")
+
+    def trigger_kill():
+        entered_evt.wait(1.0)
+        time.sleep(0.03)
+        trace.kill("abort stream")
+
+    t = threading.Thread(target=trigger_kill, daemon=True)
+    t.start()
+    try:
+        t0 = time.time()
+        res = b.next()
+        assert res is None and fake_stream.closed and (time.time() - t0) < 1.0
+    finally:
+        t.join(1.0)
+        trace.clear_kill()
