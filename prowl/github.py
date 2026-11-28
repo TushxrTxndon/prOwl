@@ -17,9 +17,9 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import guard
-from .tools import GIT, OUTBOX
-from .trace import ROOT, RUNS, Cancelled, Trace, _atomic_write, assert_live, killed
+from . import guard, review
+from .tools import GIT, OUTBOX, _kill_tree
+from .trace import ROOT, RUNS, Cancelled, Trace, _atomic_write, assert_live, epoch, killed
 
 STATE = RUNS / "github.json"
 MARK = "<!-- prowl -->"  # on everything prOwl posts, so it never triages its own issues
@@ -34,10 +34,41 @@ class GitHubError(Exception):
     pass
 
 
-def gh_cli(args: list[str], payload: dict | None = None) -> str:
+class StaleReview(GitHubError):
+    pass
+
+
+def _command(cmd: list[str], timeout: int, data: str | None = None,
+             run_epoch: int | None = None) -> subprocess.CompletedProcess:
+    active_epoch = epoch() if run_epoch is None else run_epoch
+    assert_live(active_epoch, "GitHub transport")
+    options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                          **options) as proc:
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                assert_live(active_epoch, "GitHub transport")
+                try:
+                    stdout, stderr = proc.communicate(data, timeout=0.05)
+                    assert_live(active_epoch, "GitHub transport")
+                    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+                except subprocess.TimeoutExpired:
+                    data = None  # communicate retains the buffered input and output after a timeout
+                    if time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(cmd, timeout) from None
+        except BaseException:
+            if proc.poll() is None:
+                _kill_tree(proc)
+                if proc.poll() is None:
+                    proc.kill()
+            raise
+
+
+def gh_cli(args: list[str], payload: dict | None = None, *, run_epoch: int | None = None) -> str:
     try:
-        r = subprocess.run(["gh", *args], input=json.dumps(payload) if payload is not None else None,
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        r = _command(["gh", *args], 60, data=json.dumps(payload) if payload is not None else None, run_epoch=run_epoch)
     except (OSError, subprocess.SubprocessError) as e:
         raise GitHubError(f"gh CLI not usable: {e}")
     if r.returncode != 0:
@@ -52,10 +83,29 @@ class GitHub:
         self.runner = runner
 
     def get(self, path: str):
-        return json.loads(self.runner(["api", path]) or "null")
+        return self._decode(self.runner(["api", path]))
 
-    def post(self, path: str, payload: dict):
-        return json.loads(self.runner(["api", "-X", "POST", path, "--input", "-"], payload) or "null")
+    @staticmethod
+    def _decode(output: str):
+        try:
+            return json.loads(output or "null")
+        except ValueError as e:
+            raise GitHubError("GitHub returned a malformed API response") from e
+
+    def pages(self, path: str, per_page: int):
+        for page in range(1, 101):
+            response = self.get(path if page == 1 else f"{path}&page={page}")
+            if not isinstance(response, list):
+                raise GitHubError("expected a paginated list")
+            yield from response
+            if len(response) < per_page:
+                return
+        raise GitHubError("pagination limit reached")
+
+    def post(self, path: str, payload: dict, *, run_epoch: int | None = None):
+        args = ["api", "-X", "POST", path, "--input", "-"]
+        stdout = gh_cli(args, payload, run_epoch=run_epoch) if self.runner is gh_cli else self.runner(args, payload)
+        return self._decode(stdout)
 
     def failed_runs(self, slug: str, branch: str) -> list[dict]:
         data = self.get(f"repos/{slug}/actions/runs?branch={branch}&per_page=5")
@@ -65,10 +115,11 @@ class GitHub:
         return self.runner(["run", "view", str(run_id), "--repo", slug, "--log-failed"])
 
 
-def _git(repo: Path | None, *args: str) -> str:
+def _git(repo: Path | None, *args: str, run_epoch: int | None = None) -> str:
     cmd = [*GIT, *(["-C", str(repo)] if repo else []), *args]
-    return subprocess.run(cmd, capture_output=True, text=True, check=True, encoding="utf-8", errors="replace",
-                          timeout=300).stdout.strip()
+    result = _command(cmd, 300, run_epoch=run_epoch)
+    result.check_returncode()
+    return result.stdout.strip()
 
 
 def _load() -> dict:
@@ -87,7 +138,7 @@ def mirror_rel(slug: str) -> str:
 
 
 def publishing() -> bool:
-    return os.getenv("PROWL_GITHUB_PUBLISH", "").strip() == "1"
+    return os.getenv("PROWL_GITHUB_PUBLISH", "").strip() == "1" and os.getenv("PROWL_BACKEND", "").strip().lower() != "replay"
 
 
 def _fit_payload_body(payload: dict, body_text: str, suffix: str = "") -> dict:
@@ -124,18 +175,20 @@ def annotate(rel: str, branch: str | None, event: dict) -> dict:
     meta.update(pr=pr["number"], head_ref=pr["head_ref"], same_repo=pr["same_repo"], url=pr["url"])
     if pr.get("base_ref"):
         meta["base_ref"] = pr["base_ref"]
-    head = (f"Pull request #{pr['number']} by @{pr['author']}: {pr['title']}\n{pr['url']}\n\n"
-            f"Description:\n{(pr.get('body') or '(none)')[:4000]}\n\n")
+    head = review.redact_credentials(f"Pull request #{pr['number']} by @{pr['author']}: {pr['title']}\n{pr['url']}\n\n"
+                                     f"Description:\n{(pr.get('body') or '(none)')[:4000]}\n\n")
     return {**event, "github": meta, "title": f"Review PR #{pr['number']}: {pr['title'][:62]}",
             "source": f"github:pr/{pr['number']}", "body": head + event["body"]}
 
 
 class GitHubWatcher:
-    def __init__(self, slugs: list[str], gh: GitHub | None = None, remote=None, every_s: float = SYNC_EVERY_S):
+    def __init__(self, slugs: list[str], gh: GitHub | None = None, remote=None, every_s: float = SYNC_EVERY_S,
+                 pr_only: bool = False):
         for s in slugs:
             guard.validate_slug(s)
         self.slugs, self.gh, self.every_s = slugs, gh or GitHub(), every_s
         self.remote = remote or (lambda slug: f"https://github.com/{slug}.git")
+        self.pr_only = pr_only
         self.last = 0.0
         self.trace = Trace("_github")
 
@@ -153,6 +206,8 @@ class GitHubWatcher:
                 break
             try:
                 events += self.sync(slug)
+            except Cancelled:
+                break
             except (GitHubError, subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError) as e:
                 self.trace.log("github_error", slug=slug, error=f"{type(e).__name__}: {e}"[:400])
         return events
@@ -173,17 +228,22 @@ class GitHubWatcher:
         prs = {}
         refspecs = []
         base_refs = set()
-        for pr in self.gh.get(f"repos/{slug}/pulls?state=open&per_page=50"):
+        for pr in self.gh.pages(f"repos/{slug}/pulls?state=open&per_page=50", 50):
+            if pr.get("draft"):
+                continue
+            head_repo = (pr.get("head") or {}).get("repo") or {}
+            same_repo = head_repo.get("full_name", "").casefold() == slug.casefold()
+            if same_repo and pr["head"]["ref"].startswith("prowl/"):
+                continue
             n, branch = pr["number"], f"pr/{pr['number']}"
             base_ref = (pr.get("base") or {}).get("ref") or default
             refspecs.append(f"+refs/pull/{n}/head:refs/heads/{branch}")
             if base_ref != default:
                 base_refs.add(base_ref)
-            head_repo = (pr.get("head") or {}).get("repo") or {}
             prs[branch] = {"number": n, "title": pr.get("title") or "", "body": pr.get("body") or "",
                            "url": pr.get("html_url", ""), "author": (pr.get("user") or {}).get("login", "?"),
                            "head_ref": pr["head"]["ref"], "head_sha": pr["head"]["sha"], "base_ref": base_ref,
-                           "same_repo": head_repo.get("full_name") == slug}
+                           "same_repo": same_repo}
         for i in range(0, len(refspecs), 50):
             if killed():
                 return []
@@ -200,14 +260,19 @@ class GitHubWatcher:
             except subprocess.CalledProcessError:
                 pass
         for b in _git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/pr/").splitlines():
-            if b and b not in prs:  # closed or merged: nothing left to review
-                _git(repo, "branch", "-q", "-D", b)
+            if b and b not in prs:  # no longer eligible (closed, draft, or generated by prOwl)
+                _git(repo, "branch", "-q", "-D", "--", b)
         if killed():
             return []
 
         state = _load()
         repo_state = state.get(rel, {})
-        initial = rel not in state
+        if self.pr_only:
+            state[rel] = {**repo_state, "slug": slug, "default": default, "prs": prs}
+            _save(state)
+            self.trace.log("github_synced", slug=slug, default=default, open_prs=sorted(prs), new_issues=0)
+            return []
+        initial = "issues_seen" not in repo_state
         actions_seen = set(repo_state.get("actions_seen", []))
         events = []
 
@@ -315,6 +380,8 @@ def plan(event: dict, res: dict) -> list[dict]:
         anchored = [f for f in rv.get("findings", []) if f.get("anchored")]
         general = [f for f in rv.get("findings", []) if not f.get("anchored")]
         body = (f"**Verdict: {verdict.replace('_', ' ')}**\n\n" if verdict else "") + rv.get("body", "")
+        if rv.get("evidence"):
+            body = f"**Review evidence**\n{review.format_evidence(rv['evidence'])}\n\n{body}"
         if general:
             body += "\n\n**Other findings**\n" + "".join(f"\n- **{f['severity']}** `{f['path']}:{f['line']}`: {f['body']}"
                                                      for f in general)
@@ -365,37 +432,49 @@ def plan(event: dict, res: dict) -> list[dict]:
     return acts
 
 
-def _post_review_with_fallbacks(gh: GitHub, slug: str, act: dict, err: GitHubError):
+def _require_current_pr(gh: GitHub, event: dict) -> None:
+    meta = event["github"]
+    number = meta["pr"]
+    if type(number) is not int or number < 1:
+        raise GitHubError("invalid pull request number")
+    guard.validate_slug(meta["slug"])
+    pr = gh.get(f"repos/{meta['slug']}/pulls/{number}")
+    if not isinstance(pr, dict):
+        raise GitHubError("GitHub returned invalid pull request metadata")
+    if pr.get("state") != "open" or pr.get("draft"):
+        raise StaleReview("pull request is closed or draft")
+    head, base = pr.get("head") or {}, pr.get("base") or {}
+    if head.get("sha") != event.get("ref") or head.get("ref") != meta["head_ref"]:
+        raise StaleReview("pull request head changed since the review")
+    if meta.get("base_ref") and base.get("ref") != meta["base_ref"]:
+        raise StaleReview("pull request was retargeted since the review")
+
+
+def _post_review_with_fallbacks(gh: GitHub, event: dict, act: dict, err: GitHubError, run_epoch: int | None):
     if not act["path"].endswith("/reviews"):
         raise err
     err_l = str(err).lower()
+    slug = event["github"]["slug"]
     new_payload = dict(act["payload"])
     notes = []
-    if new_payload.get("comments") and any(k in err_l for k in ("422", "line", "thread", "could not be resolved", "position")):
+    if new_payload.get("comments") and "422" in err_l and any(k in err_l for k in ("line", "thread", "position")):
         extra = "\n\n**Line findings (detached from diff)**\n" + "".join(
             f"\n- `{c['path']}:{c['line']}`: {c['body']}" for c in new_payload["comments"]
         )
         new_payload["comments"] = []
         new_payload = _fit_payload_body(new_payload, new_payload.get("body", ""), extra)
         notes.append("moved stale line comments to review body")
-    if new_payload.get("event") != "COMMENT" and ("own pull request" in err_l or "request_changes" in err_l or not notes):
+    if new_payload.get("event") != "COMMENT" and "own pull request" in err_l:
         new_payload["event"] = "COMMENT"
         notes.append(f"posted as a comment: {str(err)[:120]}")
     if new_payload == act["payload"]:
         raise err
     guard.check_github_call(slug, act["path"], new_payload)
+    _require_current_pr(gh, event)
+    assert_live(run_epoch, act["what"])
     act["payload"] = new_payload
     act["note"] = "; ".join(notes)
-    try:
-        return gh.post(act["path"], act["payload"])
-    except GitHubError as e2:
-        if act["payload"].get("event") == "COMMENT":
-            raise
-        fallback = {**act["payload"], "event": "COMMENT"}
-        guard.check_github_call(slug, act["path"], fallback)
-        act["payload"] = fallback
-        act["note"] = f"{act['note']}; posted as a comment: {str(e2)[:120]}"
-        return gh.post(act["path"], act["payload"])
+    return gh.post(act["path"], new_payload, run_epoch=run_epoch)
 
 
 def publish(event: dict, res: dict, gh: GitHub | None = None, live: bool | None = None, run_epoch: int | None = None) -> list[dict]:
@@ -412,27 +491,33 @@ def publish(event: dict, res: dict, gh: GitHub | None = None, live: bool | None 
     for a in acts:
         try:
             assert_live(run_epoch, a["what"])
+            if live and event["type"] == "pull_request":
+                _require_current_pr(gh, event)
+                assert_live(run_epoch, a["what"])
             if a["do"] == "push":
                 guard.check_branch(a["branch"])
                 if live:
-                    _git(repo, *CRED, "push", "-q", "origin", f"refs/heads/{a['branch']}:refs/heads/{a['branch']}")
+                    _git(repo, *CRED, "push", "-q", "origin", f"refs/heads/{a['branch']}:refs/heads/{a['branch']}",
+                         run_epoch=run_epoch)
             else:
                 guard.check_github_call(slug, a["path"], a["payload"])
                 if live:
                     try:
-                        out = gh.post(a["path"], a["payload"])
+                        out = gh.post(a["path"], a["payload"], run_epoch=run_epoch)
                     except GitHubError as e:
-                        out = _post_review_with_fallbacks(gh, slug, a, e)
+                        out = _post_review_with_fallbacks(gh, event, a, e, run_epoch)
                     a["url"] = (out or {}).get("html_url")
             a["status"] = "done" if live else "dry-run"
         except Cancelled as e:
             a["status"] = f"cancelled: {e}"
             trace.log("cancelled", tool="github_publish", what=a["what"], reason=str(e))
             break
+        except StaleReview as e:
+            a["status"] = f"skipped: {e}"
         except (guard.Blocked, GitHubError, subprocess.SubprocessError, OSError) as e:
             a["status"] = f"failed: {type(e).__name__}: {str(e)[:300]}"
         trace.log("github_publish", what=a["what"], status=a["status"], url=a.get("url"), live=live)
-        if a["status"].startswith("failed"):
+        if a["status"].startswith(("failed", "skipped")):
             break  # later steps (a PR from a branch that was not pushed) depend on earlier ones
     _write_report(OUTBOX / res["run_id"], acts, live)
     return acts

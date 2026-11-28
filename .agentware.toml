@@ -1,2 +1,2 @@
 track = "Developer Workflow"
-pitch = "An on-call agent that fixes CI only when the tests prove it, and otherwise writes up what it found and stops."
+pitch = "An unattended PR reviewer that compares the head and merge base, posts evidence-backed findings, and re-tests cosmetic fixes on its own branch."

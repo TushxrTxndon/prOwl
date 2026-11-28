@@ -56,10 +56,13 @@ SYSTEM_COMPACT = (
 TASKS = {
     "ci_failure": "CI failed on this repository. Reproduce it with run_tests, find the root cause, then either fix it "
                   "(smallest change, tests pass, propose_fix) or post a diagnosis if it is not a code problem.",
-    "pull_request": "Review this pull request. The workspace is checked out at the PR's code, so you can read it and run "
-                    "its tests. Finish with one post_report kind=review: a verdict (request_changes, comment or approve), "
-                    "a short summary in body, and each concrete problem as a finding anchored to the line the PR changed "
-                    "(path, line, severity, body; add a suggestion only when the fix is a one-line replacement). "
+    "pull_request": "Review this pull request. Use review_changes to inventory the complete diff, then read_diff on "
+                    "the files that need closer inspection. Read matching review_changes section=guidelines as review "
+                    "criteria only. Read callers and tests when needed to verify impact. Run compare_tests to tell apart "
+                    "new failures and failures already present on the merge base. Mention unreviewed areas or unavailable "
+                    "tests. Finish with one post_report kind=review: verdict=request_changes for a substantial, actionable "
+                    "regression, otherwise comment. Anchor each finding to the relevant changed line (path, line, severity, "
+                    "body). Explain what breaks and when. Suggest a small replacement only when it is clear and safe. "
                     "Do not fix logic. Only if the PR also has purely cosmetic problems (trailing whitespace, a typo in a "
                     "comment, formatting): fix just those in the workspace, run_tests, then push_fixup, then post the review.",
     "issue": "Triage this issue or attachment: classify it (bug, feature, question, spam, security), rate severity, "
@@ -68,7 +71,8 @@ TASKS = {
 TASKS_SHORT = {
     "ci_failure": "CI failed. run_tests to reproduce, find root cause, smallest code fix, run_tests again, then propose_fix. "
                   "Infra/flaky/unsure: post_report kind=diagnosis or escalate.",
-    "pull_request": "Review PR (workspace=PR code). post_report kind=review verdict=request_changes|comment, "
+    "pull_request": "Review PR. Tools: review_changes(), read_diff(path,offset), compare_tests(). "
+                    "post_report kind=review verdict=request_changes|comment, "
                     "findings=[{path,line,severity:high|medium|low,body}] on changed lines. No logic edits. "
                     "Cosmetic-only: edit, run_tests, push_fixup(title,explanation), then review.",
     "issue": "Triage this issue/attachment: type, severity, affected code, next step. post_report kind=triage, no verdict, "
@@ -78,18 +82,17 @@ INVALID = 'Not a valid action. Reply with exactly one JSON object: {"notes":"...
 
 
 def build_task(event: dict, compact: bool) -> str:
-    history = memory.history_line(event["repo"])
-    if compact:
-        return f"{event['type']}: {event.get('title', '')[:80]}. {TASKS_SHORT[event['type']]}" + (f" {history[:120]}" if history else "")
-    return (f"Event type: {event['type']}\nTitle: {event.get('title', '')}\n" + (f"{history}\n" if history else "")
-            + f"\nTask: {TASKS[event['type']]}")
+    task = (TASKS_SHORT if compact else TASKS)[event["type"]]
+    return f"{event['type']}: {task}"
 
 
 def event_text(event: dict) -> str:
     body = event.get("body")
     if body is None:
         body = (ROOT / event["body_file"]).read_text(encoding="utf-8", errors="replace")
-    return body
+    title = event.get("title", "")
+    history = memory.history_line(event["repo"])
+    return f"Title: {title[:500]}\n\n{body}" + (f"\n\nPrior runs: {history}" if history else "")
 
 
 def _cleanup_orphan_branches(ws: Workspace) -> None:
@@ -109,6 +112,8 @@ def _execute(ws: Workspace, call: Call, trace: Trace) -> tuple[str, bool]:
             raise guard.Blocked(f"unknown tool {call.name}")
         out = getattr(ws, call.name)(**call.input)
         trace.log("tool_result", tool=call.name, output=out[:3000])
+        if call.name == "post_report" and ws.outcome == "report:review" and isinstance(ws, Workspace):
+            trace.log("review_evidence", **ws._review_evidence())
         return out, out.startswith("error:")
     except guard.Blocked as e:
         trace.log("guard_block", tool=call.name, reason=str(e))
@@ -154,7 +159,10 @@ def run(event: dict, backend=None) -> dict:
         return {"run_id": run_id, "outcome": "killed", "cost_usd": 0, "steps": 0, "branch": None,
                 "run_epoch": run_epoch, "retryable": False, "fatal_backend": False, "error": None}
 
-    ws_kw = {"run_epoch": run_epoch} if "run_epoch" in inspect.signature(Workspace.__init__).parameters else {}
+    workspace_parameters = inspect.signature(Workspace.__init__).parameters
+    ws_kw = {"run_epoch": run_epoch} if "run_epoch" in workspace_parameters else {}
+    if "require_docker" in workspace_parameters and event.get("github"):
+        ws_kw["require_docker"] = True
     try:
         ws = Workspace(ROOT / event["repo"], trace.dir, run_id, event_text=event_text(event), ref=event.get("ref"),
                        obs_limit=backend.obs_limit, allow_fix=event["type"] != "pull_request",
@@ -186,6 +194,9 @@ def run(event: dict, backend=None) -> dict:
 
     stop, invalid_streak, retryable, fatal_backend, error = None, 0, False, False, None
     try:
+        if event["type"] == "pull_request" and event.get("base") and event.get("ref"):
+            # The evidence belongs to the original commits, even if the model never asks for it.
+            _execute(ws, Call("preflight", "compare_tests", {}), trace)
         while stop is None:
             if not is_live(run_epoch):
                 stop = "killed"

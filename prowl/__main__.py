@@ -23,12 +23,25 @@ def setup_demo() -> None:
     from .daemon import INBOX, enqueue
     from .demo import PR_BRANCH, make_demo_repo
     from .memory import forget
+    from .trace import _atomic_write
 
     make_demo_repo(ROOT / DEMO_REPO)
-    (RUNS / "sentinel_state.json").unlink(missing_ok=True)  # a fresh repo: the sentinel should look at it anew
+    state_path = RUNS / "sentinel_state.json"
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    if isinstance(state, dict) and DEMO_REPO in state:
+        state.pop(DEMO_REPO)
+        _atomic_write(state_path, json.dumps(state, indent=1))
     forget(DEMO_REPO)
     for pending in INBOX.glob("*.json"):  # events queued for the previous demo repo no longer apply
-        pending.unlink()
+        try:
+            event = json.loads(pending.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(event, dict) and event.get("repo") == DEMO_REPO:
+            pending.unlink(missing_ok=True)
     enqueue(json.loads((ROOT / "examples" / "events" / "issue-57.json").read_text(encoding="utf-8")))
     print(f"demo repo ready at {DEMO_REPO}: tests fail on main, and branch {PR_BRANCH} is open for review.")
     print(f"1 issue queued in {INBOX}. The sentinel will find the other two by itself.")
@@ -127,6 +140,7 @@ def main() -> None:
     w.add_argument("--repo", action="append", help=f"local repo to watch (repeatable); default {DEMO_REPO}")
     w.add_argument("--github", action="append", metavar="OWNER/NAME",
                    help="GitHub repo to watch (repeatable): mirrors it, reviews open PRs, triages new issues (needs gh)")
+    w.add_argument("--pr-only", action="store_true", help="review pull requests and skip CI and issue processing")
     w.add_argument("--publish", action="store_true",
                    help="post results to GitHub (reviews, draft PRs, comments); without it GitHub mode is a dry run")
     w.add_argument("--port", type=int, default=8765, help="monitor port, 0 to disable")
@@ -162,11 +176,11 @@ def main() -> None:
         if a.publish:
             if not a.github:
                 raise SystemExit("--publish only applies to --github repos")
-            if a.offline:
+            if os.getenv("PROWL_BACKEND", "").strip().lower() == "replay":
                 raise SystemExit("--publish needs a real model; offline mode only replays the recorded demo scenarios")
             os.environ["PROWL_GITHUB_PUBLISH"] = "1"
         repos = a.repo or ([DEMO_REPO] if not a.github and (ROOT / DEMO_REPO / ".git").exists() else [])
-        watch(repos, a.port or None, github_slugs=a.github)
+        watch(repos, a.port or None, github_slugs=a.github, pr_only=a.pr_only)
     elif a.cmd == "audit":
         raise SystemExit(audit(a.run_id, a.all, strict=a.strict))
     elif a.cmd == "run":

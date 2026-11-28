@@ -1,4 +1,5 @@
 """The only things the agent can do. Each runs inside a throwaway copy of the repo."""
+import codecs
 import ctypes
 import difflib
 import functools
@@ -17,7 +18,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from . import guard
+from . import guard, review
 from .trace import HOME, ROOT, Cancelled, assert_live, is_live, killed
 
 SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", ".venv", "node_modules"}
@@ -29,7 +30,7 @@ KEY_LINE = re.compile(r"FAILED|ERROR|Error|Exception|Traceback|^E\s|assert|exit 
 GIT = ["git", "-c", "user.name=prOwl Agent", "-c", "user.email=prowl@localhost.invalid", "-c", "core.autocrlf=false"]
 FAILED = re.compile(r"^(?:FAILED|ERROR)\s+(?:collecting\s+)?([^\s:]+(?:::[^\s]+)*)", re.M)
 _SUMMARY_COUNT = re.compile(r"\b(\d+)\s+(passed|failed|errors?|xfailed|xpassed)\b")
-HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 VERDICT_TEXT = {"request_changes": "Request changes", "comment": "Comment", "approve": "Approve"}
 
 
@@ -113,16 +114,26 @@ def commentable_lines(diff: str) -> dict[str, set[int]]:
     (the lines inside its hunks, context included: the same rule GitHub applies to PR comments)."""
     out: dict[str, set[int]] = {}
     path = None
+    old_left = new_left = 0
     for line in diff.splitlines():
-        if line.startswith("+++ "):
-            p = line[4:].strip().strip('"')
+        if old_left or new_left:
+            old_left -= int(line.startswith((" ", "-")))
+            new_left -= int(line.startswith((" ", "+")))
+            continue
+        if line.startswith("diff --git "):
+            path = None
+        elif line.startswith("+++ "):
+            p = line[4:].removesuffix("\t")
+            if p.startswith('"') and p.endswith('"'):
+                p = codecs.escape_decode(p[1:-1].encode("utf-8"))[0].decode("utf-8", "replace")
             path = None if p == "/dev/null" else p.removeprefix("b/")
             if path:
                 out.setdefault(path, set())
-        elif path and (m := HUNK.match(line)):
-            start = int(m.group(1))
-            count = int(m.group(2)) if m.group(2) is not None else 1
-            out[path].update(range(start, start + count))
+        elif m := HUNK.match(line):
+            old_left, new_left = int(m.group(1) or "1"), int(m.group(3) or "1")
+            if path:
+                start = int(m.group(2))
+                out[path].update(range(start, start + new_left))
     return out
 
 
@@ -535,11 +546,13 @@ def _stop(proc: subprocess.Popen, container: str | None, job=None) -> None:
 
 
 def _run_suite(cwd: Path, run_epoch: int | None = None, untrusted: bool = False,
-               trusted_base: Path | None = None) -> tuple[int | None, str, int, set[str]]:
+               trusted_base: Path | None = None, require_docker: bool = False) -> tuple[int | None, str, int, set[str]]:
     """Run the suite. Returns (exit code, output, tests_ran_count, failed_set); code is None on cancel/timeout/unusable."""
     if not is_live(run_epoch):
         return None, "cancelled by kill switch", 0, set()
     mode = sandbox()
+    if require_docker and (mode != "docker" or not docker_ready()):
+        return None, "sandbox unavailable: GitHub test runs need Docker (run `python -m prowl sandbox`)", 0, set()
     if os.getenv("PROWL_SANDBOX_STRICT", "").strip() == "1" and mode == "host":
         return None, "sandbox unavailable: PROWL_SANDBOX_STRICT=1 forbids host execution", 0, set()
     with tempfile.TemporaryDirectory(prefix="prowl-out-") as out_tmp, tempfile.TemporaryDirectory(prefix="prowl-home-") as home_tmp:
@@ -581,13 +594,16 @@ def _run_suite(cwd: Path, run_epoch: int | None = None, untrusted: bool = False,
         if container and proc.returncode == 125 and not started:  # docker itself failed: not a test result
             return None, f"sandbox unavailable: {out.strip()[-400:]} (run `python -m prowl sandbox`, or PROWL_SANDBOX=host)", 0, set()
         junit = out_dir / "junit.xml"
+        if junit.is_symlink() or (junit.is_file() and junit.stat().st_size > 4_000_000):
+            junit = None  # sandbox output is untrusted; never follow links back into the host
         return proc.returncode, out, tests_ran(out, junit), failed_tests(out, junit)
 
 
 def run_pytest(cwd: Path, run_epoch: int | None = None, untrusted: bool = False,
-               trusted_base: Path | None = None) -> tuple[int | None, str]:
+               trusted_base: Path | None = None, require_docker: bool = False) -> tuple[int | None, str]:
     """Run the suite. Returns (exit code, output); code is None when cancelled, timed out, or the sandbox is unusable."""
-    code, out, _, _ = _run_suite(cwd, run_epoch=run_epoch, untrusted=untrusted, trusted_base=trusted_base)
+    code, out, _, _ = _run_suite(cwd, run_epoch=run_epoch, untrusted=untrusted, trusted_base=trusted_base,
+                                 require_docker=require_docker)
     return code, out
 
 
@@ -636,13 +652,14 @@ def _extract_trusted_lockfiles(repo: Path, ref: str, dst: Path) -> Path | None:
 class Workspace:
     def __init__(self, repo: Path, run_dir: Path, run_id: str, event_text: str = "", ref: str | None = None,
                  obs_limit: int = 12_000, allow_fix: bool = True, review_base: str | None = None,
-                 run_epoch: int | None = None, untrusted_pr: bool = False):
+                 run_epoch: int | None = None, untrusted_pr: bool = False, require_docker: bool = False):
         """allow_fix=False is review mode (pull requests): propose_fix is refused, push_fixup is allowed.
         review_base is the commit the PR branched from, so line comments can be checked against the PR's diff."""
         self.repo = repo.resolve()
         self.run_id, self.event_text, self.ref = run_id, event_text, ref
         self.obs_limit, self.allow_fix, self.review_base = obs_limit, allow_fix, review_base
         self.run_epoch = run_epoch
+        self.require_docker = require_docker
         self._untrusted_exec = untrusted_pr or (not allow_fix)
         self.run_dir = run_dir
         self.base = run_dir / "base"   # untouched snapshot, for diffs
@@ -662,6 +679,10 @@ class Workspace:
         self.last_test: tuple[str, int, set[str]] | None = None  # (workspace hash, exit code, failed tests)
         self._baseline: tuple[int | None, set[str]] | None = None
         self._commentable: dict[str, set[int]] | None = None
+        self._review_changes: dict[str, review.Change] | None = None
+        self._review_patches: set[str] = set()
+        self._review_base_tests: tuple[int | None, int, set[str]] | None = None
+        self._review_head_tests: tuple[int | None, int, set[str]] | None = None
         self.most_tests = 0  # the largest suite seen this run: a "fix" that runs fewer tests deselected some
         self.seen: list[str] = []  # untrusted text the agent has read (files, search hits, test output)
         self.outbox = OUTBOX / run_id
@@ -686,6 +707,92 @@ class Workspace:
             else:
                 body = tail
         return fence("event", body)
+
+    def _pull_request_changes(self) -> dict[str, review.Change]:
+        if self.allow_fix or not self.ref or not self.review_base:
+            raise ValueError("a pull request with both review commits is required")
+        if self._review_changes is None:
+            self._review_changes = {c.path: c for c in review.changes(self.repo, self.review_base, self.ref)}
+        return self._review_changes
+
+    def _review_page(self, text: str, offset: int, tag: str) -> str:
+        text = review.redact_credentials(text)
+        if type(offset) is not int or offset < 0 or offset > len(text):
+            raise ValueError("offset must be within the requested text")
+        tail = text[offset:offset + self._room]
+        if _utf8_len(tail) > self._room or offset + len(tail) < len(text):
+            tail = _utf8_clip(tail, self._room - 35).removesuffix("...")
+            page = tail + f"\n[more: offset={offset + len(tail)}]"
+        else:
+            page = tail
+        self.seen.append(tail)
+        return fence(tag, page)
+
+    def review_changes(self, offset: int = 0, section: str = "files") -> str:
+        changes = self._pull_request_changes()
+        if section == "guidelines":
+            paths = [path for path, item in changes.items() if not item.omission]
+            rules, warning = review.guidelines(self.repo, self.review_base, paths)
+            text = warning or "\n".join(rules) or "No matching review guidelines at the merge base."
+        elif section == "files":
+            text = f"Changed files: {len(changes)}\n" + "\n".join(item.describe() for item in changes.values())
+        else:
+            raise ValueError("section must be files or guidelines")
+        return self._review_page(text, offset, "review_context")
+
+    def read_diff(self, path: str, offset: int = 0) -> str:
+        guard.resolve(self.base, path)
+        change = self._pull_request_changes().get(path)
+        if change is None:
+            raise ValueError("path must be a file in review_changes")
+        if change.omission:
+            return f"Patch unavailable ({change.omission})."
+        text = review.patch(self.repo, self.review_base, self.ref, [path])
+        page = self._review_page(text, offset, "diff")
+        if text:
+            self._review_patches.add(path)
+        return page
+
+    def compare_tests(self, offset: int = 0) -> str:
+        """Measure the PR head and merge base in clean copies, apart from model edits."""
+        self._pull_request_changes()
+        for attr, ref in (("_review_head_tests", self.ref), ("_review_base_tests", self.review_base)):
+            if getattr(self, attr) is not None:
+                continue
+            with tempfile.TemporaryDirectory(prefix="compare-", dir=self.run_dir) as scratch:
+                dst = Path(scratch) / "code"
+                checkout(self.repo, ref, dst)
+                code, out, ran, failed = _run_suite(dst, run_epoch=self.run_epoch, untrusted=True,
+                                                    trusted_base=self.trusted_base, require_docker=self.require_docker)
+            self._halt_if_killed("compare_tests")
+            self.seen.append(out[-6000:])
+            setattr(self, attr, (code, ran, failed))
+        text = review.format_evidence(self._review_evidence())
+        failures = self._new_test_failures()
+        if failures:
+            text += "\nNew failure IDs: " + ", ".join(sorted(failures))
+        return self._review_page(text, offset, "test_comparison")
+
+    def _new_test_failures(self) -> set[str] | None:
+        if self._review_head_tests is None or self._review_base_tests is None:
+            return None
+        head_code, _, head_failed = self._review_head_tests
+        base_code, _, base_failed = self._review_base_tests
+        if base_code in (0, 1) and head_code in (0, 1) and (head_code == 0 or head_failed):
+            if base_code == 0 or base_failed:
+                return head_failed - base_failed
+        return None
+
+    def _review_evidence(self) -> dict:
+        tests = {}
+        if self._review_head_tests is not None:
+            tests["head"] = self._review_head_tests[:2]
+        if self._review_base_tests is not None:
+            tests["base"] = self._review_base_tests[:2]
+        failures = self._new_test_failures()
+        return {"files_changed": len(self._review_changes) if self._review_changes is not None else None,
+                "patches_opened": len(self._review_patches), "tests": tests,
+                "new_failures": len(failures) if failures is not None else None}
 
     def list_files(self, path: str = ".") -> str:
         root = guard.resolve(self.ws, path)
@@ -785,7 +892,9 @@ class Workspace:
     def run_tests(self) -> str:
         snapshot = tree_hash(self.ws)
         code, out, ran, failed = _run_suite(self.ws, run_epoch=self.run_epoch, untrusted=self._untrusted_exec,
-                                            trusted_base=self.trusted_base)
+                                            trusted_base=self.trusted_base, require_docker=self.require_docker)
+        if not self.allow_fix and snapshot == tree_hash(self.base):
+            self._review_head_tests = (code, ran, failed)
         if code is None:
             return out
         self.seen.append(out[-6000:])
@@ -887,19 +996,22 @@ class Workspace:
         """New-side lines of the PR diff (merge base -> PR head). None when there is no PR diff to anchor to."""
         if self._commentable is None and self.review_base and self.ref:
             try:
-                diff = subprocess.run([*GIT, "-C", str(self.repo), "diff", "--no-color", "--no-ext-diff", "-U3",
-                                       self.review_base, self.ref], capture_output=True, text=True, check=True,
+                diff = subprocess.run([*GIT, "-C", str(self.repo), "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U3",
+                                       "--end-of-options", self.review_base, self.ref], capture_output=True, text=True, check=True,
                                       encoding="utf-8", errors="replace").stdout
                 self._commentable = commentable_lines(diff)
             except (OSError, subprocess.CalledProcessError):
-                self._commentable = None
+                self._commentable = {}  # unverified anchors stay in the review body
         return self._commentable
 
     def _anchor(self, items: list[dict]) -> None:
         """Check each finding points at a real line; mark whether it sits on a line this PR changed."""
+        if not items:
+            return
         lines_of = self.commentable()
+        source = self.base if self.ref and not self.allow_fix else self.ws
         for i, f in enumerate(items, 1):
-            p = guard.resolve(self.ws, f["path"])
+            p = guard.resolve(source, f["path"])
             if not p.is_file():
                 raise ValueError(f"finding {i}: {f['path']} is not a file in the workspace")
             n = len(p.read_text(encoding="utf-8", errors="replace").splitlines())
@@ -910,6 +1022,8 @@ class Workspace:
     def post_report(self, kind: str, title: str, body: str, verdict: str | None = None, findings: list | None = None) -> str:
         if kind not in ("diagnosis", "review", "triage"):
             return "error: kind must be diagnosis, review or triage"
+        if not self.allow_fix and kind != "review":
+            return "error: this pull request requires a review report"
         if verdict is not None and (kind != "review" or verdict not in guard.VERDICTS):
             return "error: verdict is only for reviews, and must be request_changes, comment or approve"
         try:
@@ -932,6 +1046,11 @@ class Workspace:
             if "suggestion" in f:
                 f["suggestion"] = s
         md = f"# {title}\n\n" + (f"**Verdict: {VERDICT_TEXT[verdict]}**\n\n" if verdict else "") + f"{body}\n"
+        if kind == "review" and not self.allow_fix and self.ref and self.review_base:
+            self._pull_request_changes()
+        evidence = self._review_evidence() if kind == "review" else None
+        if evidence is not None:
+            md += f"\n## Review evidence\n\n{review.format_evidence(evidence)}\n"
         if items:
             md += "\n## Line comments\n\n"
             for f in items:
@@ -945,7 +1064,8 @@ class Workspace:
         (self.outbox / f"{kind}.md").write_text(md + "\n_Posted by prOwl, an AI agent._\n", encoding="utf-8", newline="\n")
         (self.outbox / f"{kind}.json").write_text(json.dumps(
             {"kind": kind, "title": title, "body": body, "verdict": verdict, "findings": items,
-             "fixup_branch": self.fixup_branch}, indent=1), encoding="utf-8", newline="\n")
+             "fixup_branch": self.fixup_branch, **({"evidence": evidence} if evidence is not None else {})},
+            indent=1), encoding="utf-8", newline="\n")
         self.outcome = self.outcome or f"report:{kind}"
         anchored = sum(f["anchored"] for f in items)
         extra = f" with {anchored} line comment(s)" if items else ""
@@ -955,13 +1075,18 @@ class Workspace:
 
     def _baseline_tests(self) -> tuple[int | None, set[str]]:
         """The PR's own test result, on its untouched code (run once, in a copy, only when needed)."""
+        if self._review_head_tests is not None and self._review_head_tests[0] is not None:
+            code, _, failures = self._review_head_tests
+            return code, failures
         if self._baseline is None:
             copy = self.run_dir / "baseline"
             if copy.exists():
                 shutil.rmtree(copy, ignore_errors=True)
             _copy_tree(self.base, copy)
-            code, _, _, failed = _run_suite(copy, run_epoch=self.run_epoch, untrusted=self._untrusted_exec,
-                                            trusted_base=self.trusted_base)
+            code, out, ran, failed = _run_suite(copy, run_epoch=self.run_epoch, untrusted=self._untrusted_exec,
+                                                trusted_base=self.trusted_base, require_docker=self.require_docker)
+            self.seen.append(out[-6000:])
+            self._review_head_tests = (code, ran, failed)
             self._baseline = (code, failed)
         return self._baseline
 
@@ -1041,6 +1166,15 @@ I = {"type": "integer"}
 TOOLS = [
     {"name": "read_event", "description": "Read the triggering event (CI log, PR, issue). Long events are condensed at "
      "offset 0; pass offset to page through the raw text.", "input_schema": _schema({"offset": I}, [])},
+    {"name": "review_changes", "description": "List the PR's changed files and their sizes, including paths outside the "
+     "event preview. Use section=guidelines for matching repository guidance from the merge base. Pass the returned "
+     "offset to continue.", "input_schema": _schema({"offset": I, "section": {"type": "string", "enum": ["files", "guidelines"]}}, [])},
+    {"name": "read_diff", "description": "Read the original unified patch for one changed PR path, with old and new "
+     "line numbers in its hunk headers. Pass the returned offset to continue.",
+     "input_schema": _schema({"path": S, "offset": I}, ["path"])},
+    {"name": "compare_tests", "description": "Run the PR-head and merge-base test suites in clean checkouts, before "
+     "and without any model edits. Report new failure IDs when comparable. Pass the returned offset to continue.",
+     "input_schema": _schema({"offset": I}, [])},
     {"name": "list_files", "description": "List files under a directory of the repository workspace.",
      "input_schema": _schema({"path": S}, ["path"])},
     {"name": "read_file", "description": "Read a file from the workspace with line numbers.",

@@ -1,0 +1,36 @@
+# PR review design
+
+prOwl reviews the PR snapshot it fetched. The model can inventory the change, page through a patch, examine related files, and compare tests before writing a review. The GitHub adapter verifies that the PR is still ready for review and points at the same head and target branch before it posts.
+
+| Existing reviewer | Practice adopted by prOwl |
+| --- | --- |
+| GitHub Copilot supports path-specific review instructions and inline replacements. [Copilot custom instructions](https://docs.github.com/en/copilot/tutorials/customize-code-review) · [Copilot suggested changes](https://docs.github.com/en/copilot/how-tos/copilot-on-github/use-copilot-agents/copilot-code-review) | `.prowl-review.toml` applies concise rules to changed paths. The reviewer loads the file from the merge-base commit and constrains suggestions to review output. |
+| Greptile scopes measurable standards to file globs. [Greptile custom standards](https://www.greptile.com/docs/code-review/custom-standards) | A glob and a short criterion are enough to describe a repository rule. The model sees matching rules alongside the source and reports the affected code. |
+| Qodo offers inline fixes for small findings. [Qodo review flow](https://docs.qodo.ai/code-review) | prOwl posts a GitHub suggestion when the finding can attach to the PR diff. Cosmetic fixups can go to an agent-owned branch after tests and independent verification. |
+| CodeRabbit presents pre-merge checks alongside review findings. [CodeRabbit pre-merge checks](https://www.coderabbit.ai/blog/pre-merge-checks-built-in-and-custom-pr-enforced) | prOwl records actual test exit status for the PR head and merge base. Comparable failure IDs show which failures first appeared on the PR. The local report, GitHub review, and audit trail carry this evidence. |
+
+These are product design references. prOwl's implementation lives in this repository.
+
+## Repository guidelines
+
+Commit `.prowl-review.toml` to the target branch. Rules are available once the PR's merge base contains the file.
+
+```toml
+[[rule]]
+path = "shop/*.py"
+guidance = "Check that public functions which compute prices use decimal arithmetic."
+
+[[rule]]
+path = "*"
+guidance = "When behavior changes, look for a test that would fail on the old implementation."
+```
+
+prOwl accepts up to 20 rules in an 8 KiB UTF-8 file. Paths use case-sensitive Python glob matching, where `*` may match across `/`. A rule can inform a finding. Permissions and tool behavior are enforced by the operator's configuration. A PR can propose changes to this file for future reviews.
+
+## Interpreting the evidence
+
+The event starts with a bounded diff preview. The complete file inventory can be paged through on demand. Binary files, lockfiles, and credential-bearing paths are marked as omitted from patch inspection. The count of per-file patches opened is a measure of tool activity. Reviewers can also see source through the event preview and file tools.
+
+Before the model acts on a pinned PR, the watcher runs the exact head and merge-base commits in clean copies using the same available base-side dependencies. The model can retrieve that comparison through the `compare_tests` tool. New failure IDs are shown when the runner reports comparable outcomes and failure IDs. A change to tests can alter the comparison. Passing tests cover the behavior exercised by the suite, and an unavailable suite is reported explicitly.
+
+The watcher considers a new head or a changed target and merge base eligible for review. GitHub publication is tied to the reviewed head and rechecks current PR state before every outward action. Each review is attached to its commit through the GitHub API. [GitHub pull request review endpoint](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request)

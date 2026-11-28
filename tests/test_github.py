@@ -2,10 +2,12 @@
 Everything else is the real code path: mirror sync, sentinel, agent, guard, verification, publishing."""
 import json
 import subprocess
+import sys
+import threading
 
 import pytest
 
-from prowl import daemon, github, guard, trace
+from prowl import daemon, github, guard, tools, trace
 from prowl.demo import PR_BRANCH, make_demo_repo
 from prowl.models import ScriptedBackend
 from prowl.sentinel import Sentinel
@@ -42,6 +44,8 @@ class FakeGH:
                 raise github.GitHubError("Can not request changes on your own pull request")
             self.posts.append((path, payload))
             return json.dumps({"html_url": f"https://github.com/{path}/1"})
+        if args[1] == f"repos/{SLUG}/pulls/1" and args[1] not in self.data:
+            return json.dumps({"state": "open", **self.data[f"repos/{SLUG}/pulls?state=open&per_page=50"][0]})
         return json.dumps(self.data[args[1]])
 
 
@@ -56,6 +60,14 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(github, "STATE", tmp_path / "github.json")
     monkeypatch.setattr(github, "mirror_rel", lambda slug: str(tmp_path / "mirror"))
     monkeypatch.delenv("PROWL_GITHUB_PUBLISH", raising=False)
+    run_suite = tools._run_suite
+
+    def run_local_fixture(cwd, **options):
+        options.pop("require_docker", None)
+        return run_suite(cwd, **options)
+
+    # The remote is a local fixture with only our test code. Production GitHub isolation has its own tests.
+    monkeypatch.setattr(tools, "_run_suite", run_local_fixture)
     fake = FakeGH(pr_sha)
     w = github.GitHubWatcher([SLUG], gh=github.GitHub(fake), remote=lambda s: str(bare))
     yield w, fake, bare, tmp_path
@@ -266,6 +278,74 @@ def test_422_stale_line_comment_falls_back_to_review_body_and_rechecks_guard(hub
     assert posted_review["comments"] == [] and "shop/orders.py:" in posted_review["body"]
 
 
+@pytest.mark.parametrize("change", ["head", "base", "draft", "closed"])
+def test_stale_review_cannot_publish_after_approval(hub, change):
+    w, fake, _, tmp_path = hub
+    _, found = events_of(w, tmp_path)
+    pr = found["pull_request"]
+    res = daemon.handle(pr, ScriptedBackend(review_script(trace.ROOT / pr["repo"], pr["ref"])), retry=False)
+    current = json.loads(fake(["api", f"repos/{SLUG}/pulls/1"]))
+    if change == "head":
+        current["head"]["sha"] = "a" * 40
+    elif change == "base":
+        current["base"]["ref"] = "release"
+    elif change == "draft":
+        current["draft"] = True
+    else:
+        current["state"] = "closed"
+    fake.data[f"repos/{SLUG}/pulls/1"] = current
+    acts = github.publish(pr, res, gh=github.GitHub(fake), live=True)
+    assert acts[0]["status"].startswith("skipped:") and not fake.posts
+    assert all("status" not in act for act in acts[1:])
+
+
+def test_ambiguous_post_error_does_not_try_a_second_review(hub):
+    w, fake, _, tmp_path = hub
+    _, found = events_of(w, tmp_path)
+    pr = found["pull_request"]
+    res = daemon.handle(pr, ScriptedBackend(review_script(trace.ROOT / pr["repo"], pr["ref"])[-1:]), retry=False)
+    attempted = []
+
+    def lost_response(args, payload=None):
+        if payload:
+            attempted.append(args)
+            raise github.GitHubError("GitHub request timed out (response unknown)")
+        return fake(args)
+
+    acts = github.publish(pr, res, gh=github.GitHub(lost_response), live=True)
+    assert len(attempted) == 1 and acts[-1]["status"].startswith("failed:")
+
+
+def test_pr_only_mode_and_draft_ready_transition(hub):
+    w, fake, _, tmp_path = hub
+    w.pr_only = True
+    pr_path = f"repos/{SLUG}/pulls?state=open&per_page=50"
+    pr = fake.data[pr_path][0]
+    pr["draft"] = True
+    fake.data.pop(f"repos/{SLUG}/actions/runs?branch=main&per_page=5")
+    fake.data.pop(f"repos/{SLUG}/issues?state=open&per_page=100&sort=created&direction=desc")
+    sentinel = Sentinel(w.repos, state_file=tmp_path / "sentinel.json", pr_only=True)
+    assert w.poll(force=True) == [] and sentinel.poll() == []
+    pr["draft"] = False
+    assert w.poll(force=True) == []
+    assert [e["type"] for e in sentinel.poll()] == ["pull_request"]
+    assert sentinel.poll() == []
+
+
+def test_github_transport_cancels_a_running_process():
+    trace.clear_kill()
+    run_epoch = trace.epoch()
+    stop = threading.Timer(0.3, trace.kill, args=("transport test",))
+    stop.start()
+    try:
+        with pytest.raises(trace.Cancelled):
+            github._command([sys.executable, "-c", "import time; time.sleep(10)"], 2, run_epoch=run_epoch)
+    finally:
+        stop.cancel()
+        stop.join()
+        trace.clear_kill()
+
+
 def test_github_actions_failed_run_creates_ci_failure_and_excludes_lockfiles(hub, tmp_path):
     w, fake, bare, tmp_path = hub
     head_sha = subprocess.run(["git", "-C", str(bare), "rev-parse", "main"], capture_output=True, text=True).stdout.strip()
@@ -393,7 +473,7 @@ def test_watch_nonfatal_pause_and_resume(tmp_path, monkeypatch):
     monkeypatch.setattr(daemon, "INBOX", tmp_path / "inbox")
     monkeypatch.setattr(daemon, "IN_PROGRESS", tmp_path / "inbox" / "in_progress")
     monkeypatch.setattr(dashboard, "serve", lambda port: None)
-    monkeypatch.setattr(daemon, "Sentinel", lambda repos: type("S", (), {"poll": lambda self: []})())
+    monkeypatch.setattr(daemon, "Sentinel", lambda repos, **kw: type("S", (), {"poll": lambda self: []})())
 
     phases = []
 
@@ -420,7 +500,7 @@ def test_watch_nonfatal_pause_and_resume(tmp_path, monkeypatch):
         # Easier: set poll to raise KeyboardInterrupt once resumed!
         phases.append("done")
 
-    orig_sentinel_cls = lambda repos: type("S", (), {
+    orig_sentinel_cls = lambda repos, **kw: type("S", (), {
         "poll": lambda self: (_ for _ in ()).throw(KeyboardInterrupt()) if "resumed" in phases else []
     })()
     monkeypatch.setattr(daemon, "Sentinel", orig_sentinel_cls)

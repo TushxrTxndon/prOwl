@@ -1,5 +1,6 @@
 """The unattended loop: sentinel + inbox -> agent -> independent verification -> memory -> digest."""
 import json
+import math
 import os
 import subprocess
 import tempfile
@@ -22,9 +23,19 @@ PRIORITY = {"ci_failure": 0, "pull_request": 1, "issue": 2}
 MAX_ATTEMPTS = 3
 
 
-def validate(event: dict) -> None:
-    if event.get("type") not in EVENT_TYPES:
+def validate(event: dict, watched_repos: list[str] | None = None) -> None:
+    if not isinstance(event, dict):
+        raise ValueError("event must be a JSON object")
+    kind = event.get("type")
+    if not isinstance(kind, str) or kind not in EVENT_TYPES:
         raise ValueError(f"type must be one of {sorted(EVENT_TYPES)}")
+    if not isinstance(event.get("title", ""), str):
+        raise ValueError("title must be text")
+    if event.get("body") is not None and not isinstance(event["body"], str):
+        raise ValueError("body must be text")
+    due = event.get("not_before", 0)
+    if type(due) not in (int, float) or not math.isfinite(due):
+        raise ValueError("not_before must be a finite timestamp")
     raw_repo = str(event.get("repo", ""))
     if not raw_repo.strip():
         raise ValueError("repo is required")
@@ -37,6 +48,7 @@ def validate(event: dict) -> None:
         or root_res in repo_path.parents
         or tmp_res in repo_path.parents
         or home_res in repo_path.parents
+        or any(repo_path == (ROOT / repo).resolve() for repo in watched_repos or [])
     )
     if not allowed:
         raise ValueError(f"repo outside allowed root: {raw_repo}")
@@ -109,7 +121,9 @@ def handle(event: dict, backend=None, retry: bool = True) -> dict:
             # trust but verify: re-run the suite on the committed branch in a clean checkout.
             # A PR fixup is held to "no new failures" against the PR's own commit, which may already fail.
             baseline = event.get("ref") if event["type"] == "pull_request" else None
-            ok, tail = verify_branch(ROOT / event["repo"], res["branch"], baseline)
+            verify_options = {"require_docker": True, "trusted_ref": event.get("base") or event.get("ref"),
+                              "run_epoch": run_epoch} if event.get("github") else {}
+            ok, tail = verify_branch(ROOT / event["repo"], res["branch"], baseline, **verify_options)
             entry.update(branch=res["branch"], verified=ok)
             t = Trace(res["run_id"])
             t.step, t.cost = res["steps"], res["cost_usd"]
@@ -147,15 +161,17 @@ def handle(event: dict, backend=None, retry: bool = True) -> dict:
     return {**res, **entry}
 
 
-def due_inbox_events() -> list[tuple[Path, dict]]:
+def due_inbox_events(watched_repos: list[str] | None = None) -> list[tuple[Path, dict]]:
     out, rejected = [], INBOX / "rejected"
     if not INBOX.exists():
         return []
     for f in sorted(INBOX.glob("*.json")):
         try:
             event = json.loads(f.read_text(encoding="utf-8"))
-            validate(event)
-        except (ValueError, json.JSONDecodeError) as e:
+            validate(event, watched_repos)
+        except FileNotFoundError:
+            continue
+        except (ValueError, OSError) as e:
             rejected.mkdir(parents=True, exist_ok=True)
             print(f"rejected {f.name}: {e}", flush=True)
             f.replace(rejected / f.name)
@@ -166,7 +182,8 @@ def due_inbox_events() -> list[tuple[Path, dict]]:
     return out
 
 
-def watch(repos: list[str], port: int | None, poll_s: float = 5.0, github_slugs: list[str] | None = None) -> None:
+def watch(repos: list[str], port: int | None, poll_s: float = 5.0, github_slugs: list[str] | None = None,
+          pr_only: bool = False) -> None:
     from .dashboard import serve
 
     clear_kill()  # starting the watcher is an explicit human decision to resume
@@ -177,9 +194,9 @@ def watch(repos: list[str], port: int | None, poll_s: float = 5.0, github_slugs:
     in_prog.mkdir(exist_ok=True)
     done.mkdir(exist_ok=True)
     recover_in_progress()
-    hub = github.GitHubWatcher(github_slugs) if github_slugs else None
+    hub = github.GitHubWatcher(github_slugs, pr_only=pr_only) if github_slugs else None
     repos = repos + (hub.repos if hub else [])
-    sentinel = Sentinel(repos) if repos else None
+    sentinel = Sentinel(repos, pr_only=pr_only) if repos else None
     print(f"watching {', '.join(repos) or 'no repos'} + inbox/ (Ctrl+C or Stop everything)", flush=True)
     if hub:
         print("GitHub: " + ("PUBLISHING results (reviews, draft PRs, issue comments)" if github.publishing()
@@ -210,15 +227,20 @@ def watch(repos: list[str], port: int | None, poll_s: float = 5.0, github_slugs:
                 enqueue(event)
             for event in sentinel.poll() if sentinel else []:
                 enqueue(event)
-            due = due_inbox_events()
+            due = due_inbox_events(repos)
+            if pr_only:
+                due = [(path, event) for path, event in due if event["type"] == "pull_request"]
             if due:
                 path, event = due[0]
                 if not killed():
                     claimed = in_prog / path.name  # claim in_progress first; crash leaves it recoverable
-                    path.replace(claimed)
+                    try:
+                        path.replace(claimed)
+                    except FileNotFoundError:
+                        continue
                     res = handle(event)
                     if claimed.exists():
-                        claimed.replace(done / claimed.name)
+                        claimed.replace(path if res.get("outcome") == "killed" else done / claimed.name)
                     print(json.dumps({k: res.get(k) for k in ("run_id", "outcome", "cost_usd", "branch", "verified")}), flush=True)
                     if res.get("fatal_backend"):
                         print(f"backend unusable ({res.get('error')}). Event re-queued; fix .env and start watch again.", flush=True)

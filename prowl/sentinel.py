@@ -12,12 +12,11 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from . import github, memory
-from .tools import GIT, KEY_LINE, checkout, failed_tests, run_pytest, sandbox
+from . import github, memory, review
+from .tools import GIT, KEY_LINE, _extract_trusted_lockfiles, checkout, failed_tests, run_pytest, sandbox
 from .trace import ROOT, RUNS, Trace, _atomic_write, killed
 
 STATE = RUNS / "sentinel_state.json"
-LOCK_EXCLUDES = [":(exclude)*.lock", ":(exclude)*-lock.json", ":(exclude)package-lock.json", ":(exclude)pnpm-lock.yaml", ":(exclude)go.sum"]
 
 
 def git(repo: Path, *args: str) -> str:
@@ -29,14 +28,19 @@ def is_ancestor(repo: Path, a: str, b: str) -> bool:
     return subprocess.run([*GIT, "-C", str(repo), "merge-base", "--is-ancestor", a, b], capture_output=True).returncode == 0
 
 
-def test_at(repo: Path, ref: str) -> tuple[int | None, str]:
+def test_at(repo: Path, ref: str, *, require_docker: bool = False,
+            trusted_ref: str | None = None, run_epoch: int | None = None) -> tuple[int | None, str]:
     dst = RUNS / "_checks" / f"check-{uuid.uuid4().hex[:8]}"
     dst.parent.mkdir(parents=True, exist_ok=True)
     checkout(repo, ref, dst)
+    deps = dst.with_name(f"{dst.name}-deps")
     try:
-        return run_pytest(dst)
+        trusted = _extract_trusted_lockfiles(repo, trusted_ref, deps) if trusted_ref else None
+        return run_pytest(dst, run_epoch=run_epoch, untrusted=bool(trusted_ref), trusted_base=trusted,
+                          require_docker=require_docker)
     finally:
         shutil.rmtree(dst, ignore_errors=True)
+        shutil.rmtree(deps, ignore_errors=True)
 
 
 def signature(out: str) -> str:
@@ -52,17 +56,19 @@ def signature(out: str) -> str:
     return "failure-" + hashlib.sha256("\n".join(lines[-10:]).encode("utf-8", "replace")).hexdigest()[:12]
 
 
-def verify_branch(repo: Path, branch: str, baseline: str | None = None) -> tuple[bool | None, str]:
+def verify_branch(repo: Path, branch: str, baseline: str | None = None, *, require_docker: bool = False,
+                  trusted_ref: str | None = None, run_epoch: int | None = None) -> tuple[bool | None, str]:
     """Re-run the suite on a committed branch in a clean checkout. True/False: it passed/failed. None: the kill switch
     or an unusable sandbox stopped it, so nothing is known yet. A fix must pass outright; a PR fixup (baseline = the
     PR's commit) passes when it adds no failure the PR did not already have."""
-    code, out = test_at(repo, branch)
+    options = {"require_docker": require_docker, "trusted_ref": trusted_ref, "run_epoch": run_epoch}
+    code, out = test_at(repo, branch, **options)
     if not_a_result(code, out):
         return None, out
     if code == 0 or baseline is None or code is None:  # code None here: a timeout, which is a real failure
         return code == 0, out[-1500:]
     failed = failed_tests(out)
-    base_code, base_out = test_at(repo, baseline)
+    base_code, base_out = test_at(repo, baseline, **options)
     if not_a_result(base_code, base_out):
         return None, base_out
     base_failed = failed_tests(base_out)
@@ -98,8 +104,9 @@ def branch_open(repo: Path, branch: str | None, base: str) -> bool:
 
 
 class Sentinel:
-    def __init__(self, repos: list[str], state_file: Path = STATE):
+    def __init__(self, repos: list[str], state_file: Path = STATE, pr_only: bool = False):
         self.repos, self.state_file = repos, state_file
+        self.pr_only = pr_only
         self.trace = Trace("_sentinel")
         self.last_untested = None
         try:
@@ -120,8 +127,11 @@ class Sentinel:
                 continue
             try:
                 st = self.state.setdefault(rel, {"base": base_branch(repo), "tested": None, "branches": {}})
-                self._save()
-                events += self._check_base(rel, repo, st)
+                default = github._load().get(rel, {}).get("default")
+                if default and st["base"] != default:
+                    st.update(base=default, tested=None)
+                if not self.pr_only:
+                    events += self._check_base(rel, repo, st)
                 events += self._check_branches(rel, repo, st)
             except (subprocess.SubprocessError, OSError) as e:
                 self.trace.log("sentinel_error", repo=rel, error=str(e)[:300])
@@ -132,7 +142,8 @@ class Sentinel:
         head = git(repo, "rev-parse", base)
         if head == st["tested"]:
             return []
-        code, out = test_at(repo, head)
+        mirror = github._load().get(rel)
+        code, out = test_at(repo, head, require_docker=bool(mirror), trusted_ref=head if mirror else None)
         if not_a_result(code, out):  # not tested; try again on the next poll (or after resume)
             if out != self.last_untested and not killed():
                 self.trace.log("base_untested", repo=rel, reason=out[:300])  # once, not every poll
@@ -140,6 +151,9 @@ class Sentinel:
             return []
         st["tested"] = head
         self._save()
+        if code == 5 and re.search(r"no tests ran", out, re.I):
+            self.trace.log("base_untested", repo=rel, reason="pytest collected no tests")
+            return []
         subject = git(repo, "log", "-1", "--format=%h %s", head)
         self.trace.log("base_tested", repo=rel, commit=subject, exit_code=code, sandbox=sandbox())
         if code == 0:
@@ -157,32 +171,42 @@ class Sentinel:
 
     def _check_branches(self, rel: str, repo: Path, st: dict) -> list[dict]:
         base, events = st["base"], []
-        gh_prs = github._load().get(rel, {}).get("prs", {})
-        for line in git(repo, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads").splitlines():
+        mirror = github._load().get(rel)
+        gh_prs = mirror.get("prs", {}) if mirror else {}
+        branches = dict(line.rsplit(" ", 1) for line in
+                        git(repo, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads").splitlines())
+        for name, sha in branches.items():
             if killed():
                 break
-            name, sha = line.rsplit(" ", 1)
-            if name == base or name.startswith("prowl/") or st["branches"].get(name) == sha:
+            if name == base or name.startswith("prowl/") or (mirror and name not in gh_prs):
                 continue
-            st["branches"][name] = sha
-            self._save()
-            diff_base = base
-            pr_base = (gh_prs.get(name) or {}).get("base_ref")
-            if pr_base and pr_base != base:
-                for cand in (f"origin/{pr_base}", pr_base):
-                    if subprocess.run([*GIT, "-C", str(repo), "rev-parse", "--verify", "-q", cand], capture_output=True).returncode == 0:
-                        diff_base = cand
-                        break
-            if is_ancestor(repo, sha, diff_base):
-                continue  # already merged: nothing to review
-            commits = git(repo, "log", "--format=%h %s%n%b", f"{diff_base}..{sha}")
-            diff = git(repo, "diff", f"{diff_base}...{sha}", "--", ".", *LOCK_EXCLUDES)
-            merge_base = git(repo, "merge-base", diff_base, sha)
+            pr = gh_prs.get(name)
+            if pr and pr["head_sha"] != sha:
+                continue  # GitHub's API and git fetch saw different heads; retry on the next sync
+            diff_base = f"refs/remotes/origin/{pr['base_ref']}" if pr else f"refs/heads/{base}"
+            try:
+                merge_base = git(repo, "merge-base", diff_base, sha)
+            except subprocess.CalledProcessError:
+                self.trace.log("base_unavailable", repo=rel, branch=name, base=diff_base)
+                continue
+            revision = {"head": sha, "base": diff_base, "merge_base": merge_base}
+            previous = st["branches"].get(name)
+            if previous in (revision, sha) or merge_base == sha:
+                st["branches"][name] = revision   # migrate older state without repeating the last review
+                continue
+            commits = review.redact_credentials(git(repo, "log", "-n", "20", "--format=%h %s%n%b", f"{merge_base}..{sha}"))
+            changes = review.changes(repo, merge_base, sha)
+            preview_paths = [c.path for c in changes if not c.omission and c.added + c.deleted <= 2000][:30]
+            preview = review.redact_credentials(review.patch(repo, merge_base, sha, preview_paths))[:15000]
+            st["branches"][name] = revision
             first = commits.splitlines()[0] if commits else name
             first = first.split(" ", 1)[1] if " " in first else first  # drop the short hash
             self.trace.log("branch_detected", repo=rel, branch=name, commit=first[:80])
             events.append(github.annotate(rel, name, {
                 "type": "pull_request", "repo": rel, "ref": sha, "base": merge_base, "source": f"branch:{name}",
                 "title": f"Review {name}: {first[:62]}",
-                "body": f"Branch {name} -> {diff_base}\n\nCommits:\n{commits}\n\n```diff\n{diff[:15000]}\n```"}))
+                "body": f"Branch {name} -> {diff_base}\nChanged files: {len(changes)}. Use review_changes for all paths.\n"
+                        f"\nCommits:\n{commits[:4000]}\n\nDiff preview:\n```diff\n{preview}\n```"}))
+        st["branches"] = {name: rev for name, rev in st["branches"].items() if name in branches and (not mirror or name in gh_prs)}
+        self._save()
         return events

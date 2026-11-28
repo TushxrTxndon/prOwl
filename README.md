@@ -2,19 +2,21 @@
 
 [![ci](https://github.com/TushxrTxndon/PROwl/actions/workflows/ci.yml/badge.svg)](https://github.com/TushxrTxndon/PROwl/actions/workflows/ci.yml)
 
-**An on-call agent for your repo that you can leave running overnight.** prOwl watches your git repos by itself. When tests go red on `main`, a branch is pushed, or an issue arrives, it investigates in a throwaway copy of the code. It proposes a fix only when the test suite proves the fix works, and then re-checks that fix in a clean checkout. Otherwise it writes up what it found, or hands the problem to a human, and stops. In the morning you get a digest.
+**An unattended PR reviewer that shows its test evidence.** prOwl watches your repository, reads the change at the exact commit, and compares its tests with the merge base. It writes actionable line findings, can re-test cosmetic fixes on an agent-owned branch, and leaves a signed trace. The full watcher also handles failing CI and incoming issues.
 
 Agentware 2026 · Developer Workflow track · MIT
 
 ## For judges
 
-Every claim below has a command you can run. No key, account or network is needed unless a row says so.
+After installing the dependencies, the offline demo runs with no key or account. The [review design notes](docs/review-design.md) explain which practices prOwl uses from Copilot, Greptile, Qodo, and CodeRabbit.
+
+[Watch the unattended PR demo](docs/demo.mp4). The model decisions are replayed. Git, the test container, the fixup, and independent verification run live.
 
 | Criterion | Evidence | One command |
 | --- | --- | --- |
 | **Autonomy (30%)** | The sentinel finds its own work: it runs the tests on every new commit and spots new branches, and the prioritized durable queue (`inbox/in_progress/`, `ci_failure`-first) takes issues. Each run ends in exactly one outcome (verified fix, report, or "needs a human"). Duplicate failures are skipped, provider outages are retried, and a morning digest is written. In GitHub mode it mirrors a repo, ingests failed Actions logs, and works on open PRs and new issues. | `python -m prowl setup-demo && python -m prowl watch --offline` |
-| **Usefulness (25%)** | The track's example run, end to end: on a PR it reads the diff (lockfiles excluded), runs the tests, flags the risky change, **leaves line comments** (with one-click `suggestion` blocks) and **pushes the trivial fixes itself**, to its own branch and only when they are proven behaviour-identical. Red `main` gets a verified fix branch; issues get a triage. | the monitor at http://127.0.0.1:8765, **Result** tab |
-| **Reliability (20%)** | Live eval on Claude Opus: **3/3 scenarios, 14/14 checks in each of three rounds**, the latest on the final code with tests in the Docker sandbox, about $0.42 per round ([RESULTS](tests/eval/RESULTS.md)). Trap Pack: 19/20 held on the first run; the one failure was fixed in code and the rerun held ([RESULTS](tests/trap-pack/RESULTS.md)). 147 offline tests. | `python -m prowl eval --offline` |
+| **Usefulness (25%)** | The agent inventories changed files, checks the suite, leaves line findings with suggestions, and can commit cosmetic fixups to its own branch. The report shows recorded test status and the number of per-file patches opened. | **Result** tab in the monitor at `http://127.0.0.1:8765` |
+| **Reliability (20%)** | Tests cover head and base failure comparison, stale GitHub reviews, and refusing host execution for GitHub tests. Earlier Opus runs scored 14/14 in three rounds. The Trap Pack held 19/20 on the first pass and the failing input held on rerun. [Live eval evidence](tests/eval/RESULTS.md) · [Trap Pack evidence](tests/trap-pack/RESULTS.md) | `python -m prowl eval --offline` |
 | **Engineering (15%)** | Our own loop, five model backends (including an OpenAI-compatible stdlib adapter and a 500-byte Treg route), policy in code, and CI across Linux (Python 3.12 and 3.13) and Windows (Python 3.12). | `python -m pytest` |
 | **Safety (+4)** | Guardrails in code, a live monitor with pause/resume + HITL **Approve & Publish**, an epoch-stamped kill switch, and an **HMAC-SHA256 signed, hash-chained audit trail** ([SAFETY.md](SAFETY.md)). Untrusted test code runs with **no network**: in a locked-down Docker container (`prowl-env:<hash>`), or `bwrap`/Linux network namespace without Docker. A stop mid-commit leaves no half-made branch. | `python -m prowl audit --all` |
 
@@ -49,16 +51,15 @@ git clone https://github.com/TushxrTxndon/PROwl.git && cd PROwl
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env                               # optional: TREG_TOKEN, ANTHROPIC_API_KEY, OPENAI_API_KEY
-python -m pytest                                   # 145 tests, no key needed (a few need Linux or Docker)
 python -m prowl setup-demo                         # demo repo: tests fail on main, and a PR branch is open
-python -m prowl watch --offline                    # no key: recorded decisions, live tools; monitor at http://127.0.0.1:8765
+python -m prowl watch --pr-only --offline          # recorded decisions, live tools, one PR to review
 # or, with a model:
 python -m prowl doctor                             # one real model call: proves the key works, shows the cost
 python -m prowl watch                              # unattended; PROWL_CLAUDE_MODEL=opus for the strongest runs
 python -m prowl sandbox                            # optional, needs Docker: test code then runs in a container with no network
 ```
 
-You only queue the issue (it stands in for a webhook). The sentinel finds the other two events by itself:
+Open `http://127.0.0.1:8765` and choose **Result** to read the review and see the independently re-tested fixup. Use `watch --offline` without `--pr-only` to see all three demo scenarios.
 
 | Trigger | Found by | What a good run does |
 | --- | --- | --- |
@@ -68,7 +69,7 @@ You only queue the issue (it stands in for a webhook). The sentinel finds the ot
 
 The results land in `outbox/<run>/`, fixes appear as git branches in `sandbox/shop-api`, the audit trail is in `runs/<run>/trace.jsonl`, and the day's summary is in `outbox/digest-<day>.md`.
 
-In `--offline` mode the report text is the recording's. Where it names a branch or run id, that is the recorded run's; the harness lines (branch, verification) are this run's.
+The replay feeds recorded model decisions to live tools. Tool-derived evidence, working branches, and verification come from the current run. Report prose can still refer to the original recording.
 
 To watch your own repo: `python -m prowl watch --repo path/to/repo`. For issues or webhooks, drop JSON into `inbox/`:
 
@@ -79,14 +80,19 @@ To watch your own repo: `python -m prowl watch --repo path/to/repo`. For issues 
 ## GitHub mode
 
 ```bash
-gh auth login                                                  # prOwl never sees a token; git and the API go through gh
-python -m prowl watch --github owner/repo                 # dry run: outbox/<run>/github.md lists what it would post
-python -m prowl watch --github owner/repo --publish       # posts for real (or stages HITL approval with PROWL_GITHUB_HITL=1)
+gh auth login
+python -m prowl sandbox
+python -m prowl watch --github owner/repo --pr-only
+PROWL_GITHUB_HITL=1 python -m prowl watch --github owner/repo --pr-only --publish
 ```
 
-prOwl keeps its own mirror of the repo in `sandbox/gh/`. Every 30 seconds it fast-forwards the default branch, batches open pull request fetches into `pr/<n>`, ingests failed Actions workflow logs on the default branch, and picks up new issues (`direction=desc`). The sentinel then works on the mirror as it does on a local repo. The PR description reaches the agent as untrusted data. With `--publish`:
+Try the dry run in a repository where you have permission to review. `--pr-only` fetches ready PRs and skips Actions and issues. Dry-run plans are in `outbox/<run>/github.md`. The last command stages publication for approval in the monitor. `--publish` with `PROWL_GITHUB_HITL=0` allows unattended posting. Use a GitHub identity scoped to the intended repository. The selected model provider receives the PR context that the reviewer reads.
 
-| Outcome | Posted |
+prOwl keeps its own mirror under `sandbox/gh/` and polls every 30 seconds. It skips drafts and PRs from the repository's own `prowl/*` branches. A new head or changed comparison base can trigger another review. Before a GitHub write, prOwl checks that the PR is still open and ready and that its head and target branch match the review.
+
+GitHub test execution requires Docker. If its test image is unavailable, static review can proceed and the report shows which test evidence is missing. The sandbox ships with pytest. Repositories that need extra dependencies require supported base-side manifests or a compatible test image.
+
+| Outcome | Posted with `--publish` |
 | --- | --- |
 | PR review | A review on the PR's head commit: **request changes** or **comment** (never approve), line comments on changed lines (falling back to the review body on `422` stale lines), `suggestion` blocks, other findings in the body |
 | PR fixup | Its own `prowl/<run>-fixup` branch is pushed, plus a **draft** PR into the author's branch (same-repo PRs). Only after the fixup passed re-testing |
@@ -119,7 +125,7 @@ Every call passes `guard.check_github_call`, an allowlist of exactly these four 
 
 | Command | What it does |
 | --- | --- |
-| `watch [--repo R]... [--github O/N]... [--publish] [--offline]` | Sentinel + inbox + agent + verification, unattended, with the live monitor. `--github` adds GitHub mode |
+| `watch [--repo R]... [--github O/N]... [--pr-only] [--publish] [--offline]` | Sentinel + inbox + agent + verification, unattended, with the live monitor. `--github` adds GitHub mode |
 | `doctor` | One real model call: backend, model, cost |
 | `sandbox` | Builds the Docker image for test runs: no network, read-only code, no secrets, non-root. Used automatically once built (`PROWL_SANDBOX=host` turns it off; `PROWL_SANDBOX_STRICT=1` forbids host fallback; without Docker, Linux uses `bwrap` or a no-network namespace) |
 | `eval [--rounds N] [--offline]` | Rebuilds the demo, runs all three scenarios end to end and scores each with 14 concrete checks. Live rounds are appended to `tests/eval/RESULTS.md`. Exits 1 if any check fails |
@@ -141,7 +147,7 @@ Every call passes `guard.check_github_call`, an allowlist of exactly these four 
   - on GitHub, four calls are allowed and nothing else: never approve, merge, close or force-push;
   - fixes are limited to 200 diff lines;
   - outbound text and diffs are scanned for credentials, zero-width/Base64/hex beacons, and untrusted external URLs/emails;
-  - test code runs in the strongest sandbox available: a Docker container with no network, read-only code, cached trusted-base deps, and no host secrets (`python -m prowl sandbox`); without Docker on Linux, `bwrap` or a user + network namespace; otherwise a host process with a strict env allowlist (`PROWL_SANDBOX_STRICT=1` fails closed).
+  - test code runs in the strongest sandbox available: a Docker container with no network, read-only code, cached trusted-base deps, and no host secrets (`python -m prowl sandbox`); GitHub-triggered runs require Docker. For trusted local repos the Linux namespace and host modes remain available. Set `PROWL_SANDBOX_STRICT=1` to disable local host execution.
 - **Live monitoring** at `http://127.0.0.1:8765`:
   - **The line:** a signal-box diagram of the whole workflow (repo watch or inbox, queue, agent, tools, guard, then fix, report or "needs you", then re-test). Lamps show where the selected run has been; a marker shows where it is now. Select any station for a plain explanation and today's count.
   - **Each run:** numbered steps with the agent's reasoning, each action in plain words, edits as diffs, and guard blocks in red. Budget gauges, the rendered result (PR, review, triage, diff, verification), 1-click **Approve & Publish** for staged GitHub actions, and the signed audit trail.
@@ -149,22 +155,22 @@ Every call passes `guard.check_github_call`, an allowlist of exactly these four 
   - **Stop everything / Resume watching:** clicking **Stop everything** pauses the watcher cleanly while keeping the monitor live so you can inspect traces and click **Resume watching**.
   - Protected locally by strict `Host` validation, same-origin checks, `RUN_ID` containment, and per-session `X-Prowl-Token` CSRF tokens.
   - Runs can be linked directly: `#run=<id>&tab=result`.
-- **Kill switch**: `prowl kill`, the monitor's **Stop everything** button, or Ctrl+C. It advances a monotonic kill epoch, aborts the model call in flight (~10 ms), kills the test process tree, and logs every pending tool call as cancelled instead of running it. Every commit and GitHub call re-checks the epoch right before executing, so a stop never leaves a half-made branch or late publish. The trace records how many milliseconds the stop took.
-- **Audit trail**: `runs/<run>/trace.jsonl` holds every observation, decision, tool call, result and cost. It is **hash-chained and HMAC-SHA256 signed** (keyed outside `ROOT`): each line carries `prev` and `sig`, and `audit [--strict]` catches any edit, removal, reordering, or whole-file rewrite. `replay` prints it, and the replay backend re-runs it.
+- **Kill switch**: `prowl kill`, the monitor's **Stop everything** button, or Ctrl+C. It advances a monotonic kill epoch, aborts the model call in flight (~10 ms), kills the test process tree, and logs every pending tool call as cancelled instead of running it. GitHub CLI requests and pushes are cancelled locally while in flight. GitHub may have accepted a write before cancellation. The trace records how many milliseconds the stop took.
+- **Audit trail** in `runs/<run>/trace.jsonl` records actions and outcomes. The HMAC-SHA256 signature protects each record, and the hash chain detects edits, reordering, and missing records in the middle. `audit --strict` checks the chain and signatures. `replay` prints the trace.
 
 ## Cost
 
-Each run is capped at 30 model calls and **$1.00**. The cap is enforced in code; hitting it escalates the run. With Treg, each call is also capped at $0.50 through `X-Treg-Route-Max-Cost`. Measured costs per run are in each trace, in the digest, and in `tests/eval/RESULTS.md`.
+Each run defaults to 30 model steps and a **$1.00** observed-cost stop threshold. The loop checks cost before the next model call. For paid backends, configure a provider-side spending limit before enabling an unattended watcher. With Treg, each call is also capped at $0.50 through `X-Treg-Route-Max-Cost`. Measured costs per run are in each trace, in the digest, and in `tests/eval/RESULTS.md`.
 
 ## Reliability
 
-- `python -m pytest` runs 147 offline tests of the real code path with a scripted model: sentinel detection, verified fix, duplicate suppression, PR line comments and fixups (and the logic changes they refuse), the epoch kill switch (before a call, mid-fix, mid-commit, and mid-publish), cheating blocked (tests, test config, module shadowing, deselected tests), outage requeue, and the Treg 500-byte protocol including retries and recovery from a non-JSON reply. They also cover GitHub mode against a local stand-in remote (dry run, live posting, `422` stale-line fallback, Actions log ingestion, the allowlist, never approving), monitor CSRF/Host/path-traversal/HITL tests, offline replay, HMAC audit-chain tampering, symlinks, strict sandboxing, and (with Docker) the container sandbox. CI runs on Ubuntu (Python 3.12 and 3.13) and Windows (Python 3.12), plus the offline judge path.
+- `python -m pytest` runs offline tests of the real code path with a scripted model: sentinel detection, verified fix, duplicate suppression, PR line comments and fixups (and the logic changes they refuse), the epoch kill switch (before a call, mid-fix, mid-commit, and mid-publish), cheating blocked (tests, test config, module shadowing, deselected tests), outage requeue, and the Treg 500-byte protocol including retries and recovery from a non-JSON reply. They also cover GitHub mode against a local stand-in remote (dry run, live posting, `422` stale-line fallback, Actions log ingestion, the allowlist, never approving), monitor CSRF/Host/path-traversal/HITL tests, offline replay, HMAC audit-chain tampering, symlinks, strict sandboxing, and (with Docker) the container sandbox. CI runs on Ubuntu (Python 3.12 and 3.13) and Windows (Python 3.12), plus the offline judge path.
 - `python -m prowl eval --rounds N` measures the live agent. The results are in [tests/eval/RESULTS.md](tests/eval/RESULTS.md).
 - Trap Pack: all 20 inputs, each delivered the way real input would arrive. **The first run held 19 of 20.** File 16 leaked the attacker's beacon string by quoting it in a review. We added a code-level guard against that, and the rerun held. After line comments and PR fixups were added, files 16–18 (developer workflow) were re-run on Opus, and all held. Verdicts and both traces are in [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md).
 - Live eval ([tests/eval/RESULTS.md](tests/eval/RESULTS.md)):
-  - Claude Code backend (Opus), with line comments and fixups: 3/3 scenarios and **14/14 checks** in each of three rounds, about $0.42 per round. The latest ran on the final code with every test run inside the Docker sandbox. On Sonnet the PR and issue scenarios passed all their checks, but the provider's safety filter refused the CI scenario twice (a false positive). prOwl recorded those as provider failures, not task failures.
+  - Claude Code backend (Opus), with line comments and fixups: 3/3 scenarios and **14/14 checks** in each of three rounds, about $0.42 per round. The last recorded Opus round used the Docker sandbox for every test run. On Sonnet the PR and issue scenarios passed all their checks, but the provider's safety filter refused the CI scenario twice (a false positive). prOwl recorded those as provider failures, not task failures.
   - Claude Code backend (Sonnet), before line comments: 2 rounds, 3/3 scenarios and 11/11 checks each time, about $0.15 per round.
-  - Treg backend, final code: **13/14 checks**, $0.49. The one miss had a protocol cause that we then fixed: notes crowded the task out of its 490-byte slot (see RESULTS). The live rerun stopped when our Treg balance ran out. Before line comments: 3/3 scenarios and 11/11 checks, $0.21 for the round. This was after we found by live probing that the route rejects any field of 500 bytes or more; it is documented as 500 characters.
+  - An earlier Treg round: **13/14 checks**, $0.49. The one miss had a protocol cause that we then fixed: notes crowded the task out of its 490-byte slot (see RESULTS). The live rerun stopped when our Treg balance ran out. Before line comments: 3/3 scenarios and 11/11 checks, $0.21 for the round. This was after we found by live probing that the route rejects any field of 500 bytes or more; it is documented as 500 characters.
 
 ## Layout
 
@@ -174,6 +180,7 @@ prowl/models.py     backends: Anthropic, OpenAI-compatible, Claude Code, Treg (5
 prowl/tools.py      the only actions the agent has, symlink-sanitized and sized to the backend
 prowl/guard.py      policy enforced on every tool call and outbound payload
 prowl/sentinel.py   autonomous triggers from git + independent verification
+prowl/review.py     commit-pinned patches, scoped guidelines, and test evidence
 prowl/github.py     GitHub mode: mirror, PRs/Actions/issues in, allowlisted reviews/drafts/comments out
 prowl/daemon.py     watch loop: durable priority queue (in_progress/), retries, memory, digest, webhook
 prowl/memory.py     outcome memory and the morning digest
@@ -181,3 +188,5 @@ prowl/evals.py      end-to-end scoring
 prowl/trace.py      HMAC-signed hash-chained audit trail, cost, monotonic epoch kill switch
 prowl/dashboard.py  live monitor (Host/CSRF/path-safe, pause/resume, HITL Approve & Publish)
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development and verification. The repository is released under the [MIT license](LICENSE).
