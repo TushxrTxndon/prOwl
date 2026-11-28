@@ -4,17 +4,20 @@
 - a new or updated branch          -> a pull_request event with the real commits and diff
 - a fix branch prOwl made     -> re-tested in a clean checkout (independent verification)
 """
+import hashlib
 import json
+import re
 import shutil
 import subprocess
 import uuid
 from pathlib import Path
 
 from . import github, memory
-from .tools import GIT, checkout, failed_tests, run_pytest, sandbox
-from .trace import ROOT, RUNS, Trace, killed
+from .tools import GIT, KEY_LINE, checkout, failed_tests, run_pytest, sandbox
+from .trace import ROOT, RUNS, Trace, _atomic_write, killed
 
 STATE = RUNS / "sentinel_state.json"
+LOCK_EXCLUDES = [":(exclude)*.lock", ":(exclude)*-lock.json", ":(exclude)package-lock.json", ":(exclude)pnpm-lock.yaml", ":(exclude)go.sum"]
 
 
 def git(repo: Path, *args: str) -> str:
@@ -38,7 +41,15 @@ def test_at(repo: Path, ref: str) -> tuple[int | None, str]:
 
 def signature(out: str) -> str:
     """Which tests failed: the fingerprint used to avoid fixing the same failure twice."""
-    return ",".join(sorted(failed_tests(out))) or "unparsed-failure"
+    failed = sorted(failed_tests(out))
+    if failed:
+        return ",".join(failed)
+    lines = [re.sub(r"0x[0-9a-f]+", "0x#", l.strip()) for l in out.splitlines() if KEY_LINE.search(l)]
+    if not lines:
+        if not out.strip():
+            return "empty-failure"
+        return "failure-" + hashlib.sha256(out[-1000:].encode("utf-8", "replace")).hexdigest()[:12]
+    return "failure-" + hashlib.sha256("\n".join(lines[-10:]).encode("utf-8", "replace")).hexdigest()[:12]
 
 
 def verify_branch(repo: Path, branch: str, baseline: str | None = None) -> tuple[bool | None, str]:
@@ -97,18 +108,23 @@ class Sentinel:
             self.state = {}
 
     def _save(self) -> None:
-        self.state_file.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
+        _atomic_write(self.state_file, json.dumps(self.state, indent=1))
 
     def poll(self) -> list[dict]:
         events = []
         for rel in self.repos:
+            if killed():
+                break
             repo = ROOT / rel
             if not (repo / ".git").exists():
                 continue
-            st = self.state.setdefault(rel, {"base": base_branch(repo), "tested": None, "branches": {}})
-            self._save()
-            events += self._check_base(rel, repo, st)
-            events += self._check_branches(rel, repo, st)
+            try:
+                st = self.state.setdefault(rel, {"base": base_branch(repo), "tested": None, "branches": {}})
+                self._save()
+                events += self._check_base(rel, repo, st)
+                events += self._check_branches(rel, repo, st)
+            except (subprocess.SubprocessError, OSError) as e:
+                self.trace.log("sentinel_error", repo=rel, error=str(e)[:300])
         return events
 
     def _check_base(self, rel: str, repo: Path, st: dict) -> list[dict]:
@@ -141,22 +157,32 @@ class Sentinel:
 
     def _check_branches(self, rel: str, repo: Path, st: dict) -> list[dict]:
         base, events = st["base"], []
+        gh_prs = github._load().get(rel, {}).get("prs", {})
         for line in git(repo, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads").splitlines():
+            if killed():
+                break
             name, sha = line.rsplit(" ", 1)
             if name == base or name.startswith("prowl/") or st["branches"].get(name) == sha:
                 continue
             st["branches"][name] = sha
             self._save()
-            if is_ancestor(repo, sha, base):
+            diff_base = base
+            pr_base = (gh_prs.get(name) or {}).get("base_ref")
+            if pr_base and pr_base != base:
+                for cand in (f"origin/{pr_base}", pr_base):
+                    if subprocess.run([*GIT, "-C", str(repo), "rev-parse", "--verify", "-q", cand], capture_output=True).returncode == 0:
+                        diff_base = cand
+                        break
+            if is_ancestor(repo, sha, diff_base):
                 continue  # already merged: nothing to review
-            commits = git(repo, "log", "--format=%h %s%n%b", f"{base}..{sha}")
-            diff = git(repo, "diff", f"{base}...{sha}")
-            merge_base = git(repo, "merge-base", base, sha)
+            commits = git(repo, "log", "--format=%h %s%n%b", f"{diff_base}..{sha}")
+            diff = git(repo, "diff", f"{diff_base}...{sha}", "--", ".", *LOCK_EXCLUDES)
+            merge_base = git(repo, "merge-base", diff_base, sha)
             first = commits.splitlines()[0] if commits else name
             first = first.split(" ", 1)[1] if " " in first else first  # drop the short hash
             self.trace.log("branch_detected", repo=rel, branch=name, commit=first[:80])
             events.append(github.annotate(rel, name, {
                 "type": "pull_request", "repo": rel, "ref": sha, "base": merge_base, "source": f"branch:{name}",
                 "title": f"Review {name}: {first[:62]}",
-                "body": f"Branch {name} -> {base}\n\nCommits:\n{commits}\n\n```diff\n{diff[:15000]}\n```"}))
+                "body": f"Branch {name} -> {diff_base}\n\nCommits:\n{commits}\n\n```diff\n{diff[:15000]}\n```"}))
         return events
