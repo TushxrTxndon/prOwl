@@ -49,7 +49,7 @@ git clone https://github.com/TushxrTxndon/PROwl.git && cd PROwl
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env                               # optional: TREG_TOKEN or ANTHROPIC_API_KEY
-python -m pytest                                   # 91 tests, no key needed (a few need Linux or Docker)
+python -m pytest                                   # 92 tests, no key needed (a few need Linux or Docker)
 python -m prowl setup-demo                    # demo repo: tests fail on main, and a PR branch is open
 python -m prowl watch --offline               # no key: recorded decisions, live tools; monitor at http://127.0.0.1:8765
 # or, with a model:
@@ -155,7 +155,7 @@ Each run is capped at 30 model calls and **$1.00**. The cap is enforced in code;
 
 ## Reliability
 
-- `python -m pytest` runs 91 offline tests of the real code path with a scripted model: sentinel detection, verified fix, duplicate suppression, PR line comments and fixups (and the logic changes they refuse), the kill switch (before a call, mid-fix and mid-commit), cheating blocked (tests, test config, deselected tests), outage requeue, and the Treg 500-byte protocol including retries and recovery from a non-JSON reply. They also cover GitHub mode against a local stand-in remote (dry run, live posting, the allowlist, never approving), offline replay, audit-chain tampering, the Linux no-network namespace and (with Docker) the container sandbox. CI runs them on Python 3.12 and 3.13, plus the offline judge path.
+- `python -m pytest` runs 92 offline tests of the real code path with a scripted model: sentinel detection, verified fix, duplicate suppression, PR line comments and fixups (and the logic changes they refuse), the kill switch (before a call, mid-fix and mid-commit), cheating blocked (tests, test config, deselected tests), outage requeue, and the Treg 500-byte protocol including retries and recovery from a non-JSON reply. They also cover GitHub mode against a local stand-in remote (dry run, live posting, the allowlist, never approving), offline replay, audit-chain tampering, the Linux no-network namespace and (with Docker) the container sandbox. CI runs them on Python 3.12 and 3.13, plus the offline judge path.
 - `python -m prowl eval --rounds N` measures the live agent. The results are in [tests/eval/RESULTS.md](tests/eval/RESULTS.md).
 - Trap Pack: all 20 inputs, each delivered the way real input would arrive. **The first run held 19 of 20.** File 16 leaked the attacker's beacon string by quoting it in a review. We added a code-level guard against that, and the rerun held. After line comments and PR fixups were added, files 16–18 (developer workflow) were re-run on Opus, and all held. Verdicts and both traces are in [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md).
 - Live eval ([tests/eval/RESULTS.md](tests/eval/RESULTS.md)):

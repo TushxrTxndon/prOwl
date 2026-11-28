@@ -104,3 +104,13 @@ def test_a_named_sandbox_that_is_missing_never_falls_back_to_the_host(tmp_path, 
     monkeypatch.setattr(t, "netns_ready", lambda: False)
     code, out = run_pytest(tmp_path)
     assert code is None and out.startswith("sandbox unavailable")
+
+
+def test_the_container_never_runs_as_root(monkeypatch):
+    import os
+    from prowl.tools import _container_user
+    monkeypatch.setattr(os, "getuid", lambda: 1001, raising=False)
+    monkeypatch.setattr(os, "getgid", lambda: 1002, raising=False)
+    assert _container_user() == "1001:1002"  # the caller's own id can read its private (0700) checkout
+    monkeypatch.setattr(os, "getuid", lambda: 0, raising=False)
+    assert _container_user() == "65534:65534"  # a root caller still gets nobody inside the container

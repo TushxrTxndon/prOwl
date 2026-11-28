@@ -159,12 +159,19 @@ def build_sandbox() -> None:
     docker_ready.cache_clear()
 
 
+def _container_user() -> str:
+    """Never root inside the container. The caller's own uid can read the mounted code even when its folders are
+    private (mode 0700); when the caller is root, or on Windows/macOS Docker, use nobody (65534)."""
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    return f"{uid}:{os.getgid()}" if uid != 0 else "65534:65534"
+
+
 def _test_command(cwd: Path) -> tuple[list[str] | None, str | None]:
     mode = sandbox()
     if mode == "docker":
         name = f"prowl-test-{uuid.uuid4().hex[:8]}"
         return ["docker", "run", "--rm", "--name", name, "--pull=never", "--network=none", "--read-only", "--tmpfs", "/tmp",
-                "--user", "65534:65534", "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--pids-limit=128",
+                "--user", _container_user(), "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--pids-limit=128",
                 "--memory=512m", "--cpus=2", "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
                 "--mount", f"type=bind,source={cwd.resolve()},target=/work,readonly", "-w", "/work",
                 SANDBOX_IMAGE, "python", *PYTEST], name
