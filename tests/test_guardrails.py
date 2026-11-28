@@ -425,11 +425,12 @@ def test_purge_unsafe_symlinks_removes_escaping_dangling_and_secret_links(tmp_pa
     (dst / "ok.py").write_text("x = 1\n", encoding="utf-8")
 
     try:
-        os.symlink(outside, dst / "escape.txt")
-        os.symlink(dst / "missing.txt", dst / "dangling.txt")
-        os.symlink(dst / ".env", dst / "intra_secret.txt")
-        os.symlink(dst / ".git" / "config", dst / "intra_git.txt")
-        os.symlink(dst / "ok.py", dst / "safe_link.py")
+        # relative targets, as git stores them; only the first one leaves the workspace
+        os.symlink("../host_secret.txt", dst / "escape.txt")
+        os.symlink("missing.txt", dst / "dangling.txt")
+        os.symlink(".env", dst / "intra_secret.txt")
+        os.symlink(".git/config", dst / "intra_git.txt")
+        os.symlink("ok.py", dst / "safe_link.py")
     except OSError as e:
         if getattr(e, "winerror", None) == 1314:
             pytest.skip("Windows Developer Mode / symlink privilege required")
