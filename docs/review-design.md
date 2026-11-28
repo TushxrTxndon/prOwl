@@ -31,6 +31,8 @@ prOwl accepts up to 20 rules in an 8 KiB UTF-8 file. Paths use case-sensitive Py
 
 The event starts with a bounded diff preview. The complete file inventory can be paged through on demand. Binary files, lockfiles, and credential-bearing paths are marked as omitted from patch inspection. The count of per-file patches opened is a measure of tool activity. Reviewers can also see source through the event preview and file tools.
 
+Each anchored finding records the verbatim line from the original PR-head checkout in `review.md` and `review.json`. If the line exceeds the quote limit or fails an outbound check, the report marks the quote as omitted. A suggestion identical to the original line is rejected. A whitespace-only change can still be suggested.
+
 Before the model acts on a pinned PR, the watcher runs the exact head and merge-base commits in clean copies using the same available base-side dependencies. The model can retrieve that comparison through the `compare_tests` tool. New failure IDs are shown when the runner reports comparable outcomes and failure IDs. A change to tests can alter the comparison. Passing tests cover the behavior exercised by the suite, and an unavailable suite is reported explicitly.
 
 The watcher considers a new head or a changed target and merge base eligible for review. GitHub publication is tied to the reviewed head and rechecks current PR state before every outward action. Each review is attached to its commit through the GitHub API. [GitHub pull request review endpoint](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request)

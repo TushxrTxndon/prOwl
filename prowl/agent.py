@@ -124,7 +124,7 @@ def _execute(ws: Workspace, call: Call, trace: Trace) -> tuple[str, bool]:
         trace.log("guard_block", tool=call.name, reason=str(e))
         return f"BLOCKED by policy: {e}", True
     except (Cancelled, TraceCancelled) as e:  # the kill switch landed while this action was running
-        trace.log("cancelled", tool=call.name, input=call.input, reason=str(e))
+        trace.log("cancelled", tool=call.name, input=call.input, reason=str(e), code=e.code)
         return f"cancelled: {e}", True
     except Exception as e:  # a broken tool call must not crash the run
         trace.log("tool_error", tool=call.name, error=f"{type(e).__name__}: {e}")

@@ -29,7 +29,11 @@ _WRITE = threading.RLock()
 
 
 class Cancelled(Exception):
-    """The kill switch was engaged while an action was in flight; it stopped before writing anything."""
+    """The kill switch paused the run or invalidated its epoch."""
+
+    def __init__(self, message: str, code: str | None = None):
+        super().__init__(message)
+        self.code = code
 
 
 def _kill_paths() -> tuple[Path, Path, Path]:
@@ -137,11 +141,11 @@ def is_live(run_epoch: int | None = None) -> bool:
 
 def assert_live(run_epoch: int | None = None, action: str = "operation") -> None:
     if killed():
-        raise Cancelled(f"kill switch engaged; {action} stopped before writing anything")
+        raise Cancelled(f"kill switch engaged; {action} blocked", code="KILLED")
     if run_epoch is not None:
         cur = epoch()
         if cur != run_epoch:
-            raise Cancelled(f"kill epoch changed ({run_epoch} -> {cur}); {action} aborted")
+            raise Cancelled(f"kill epoch changed ({run_epoch} -> {cur}); {action} blocked", code="STALE_EPOCH")
 
 
 def kill(reason: str = "manual") -> int:

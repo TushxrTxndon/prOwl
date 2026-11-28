@@ -10,7 +10,15 @@ Agentware 2026 · Developer Workflow track · MIT
 
 After installing the dependencies, the offline demo runs with no key or account. The [review design notes](docs/review-design.md) explain which practices prOwl uses from Copilot, Greptile, Qodo, and CodeRabbit.
 
-[Watch the unattended PR demo](docs/demo.mp4). The model decisions are replayed. Git, the test container, the fixup, and independent verification run live.
+[Watch the narrated PR demo](docs/demo.mp4). Model decisions are replayed. Git, Docker tests, GitHub publication, and the kill-switch check run live. [Public demo repository](https://github.com/AmoghShukla06/prOwl-demo) · [Reviewed PR](https://github.com/AmoghShukla06/prOwl-demo/pull/1) · [Draft fixup](https://github.com/AmoghShukla06/prOwl-demo/pull/2) · [Near Miss write-up](docs/near-miss.md)
+
+### Reproduce the kill-switch receipt
+
+```sh
+python -m prowl demo-kill
+```
+
+The command creates an isolated local fixture, stops it at the real Git commit guard, and resumes the monitor. It prints the measured stop latency, the three epoch values, and counts of Git commits, retained branches, and attempted GitHub writes. The old run's publish attempt is checked against a counted test transport. It finishes by running `prowl audit --strict` on the signed trace. Use `--manual --port 8765` to click the monitor controls yourself. The automated run stopped in **8 ms**, and the narrated demo recorded **13 ms**. [Demo receipt](docs/kill-receipt.json)
 
 | Criterion | Evidence | One command |
 | --- | --- | --- |
@@ -133,6 +141,7 @@ Every call passes `guard.check_github_call`, an allowlist of exactly these four 
 | `eval [--rounds N] [--offline]` | Rebuilds the demo, runs all three scenarios end to end and scores each with 14 concrete checks. Live rounds are appended to `tests/eval/RESULTS.md`. Exits 1 if any check fails |
 | `audit [run_id or path] [--all] [--strict]` | Recomputes the hash chain and HMAC-SHA256 signatures of an audit trail (a run, or any `trace.jsonl` such as the evidence in `tests/eval/traces/`) and names the first tampered line. On a trace signed on another machine (like the committed evidence) it checks the chain and reports the signatures as `unverified`, since they need that machine's key. `--strict` requires verified signatures |
 | `kill` | **Kill switch.** Stops everything at once and advances the kill epoch (the monitor button does the same) |
+| `demo-kill [--manual] [--port PORT]` | Stop a real staged Git commit in an isolated fixture and print a strictly audited receipt |
 | `replay [run_id]` | Prints a run's full audit trail |
 | `digest` | Writes today's summary to `outbox/digest-<day>.md` |
 | `run <event.json> [--offline]` | Handles one event now |

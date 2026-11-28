@@ -72,6 +72,25 @@ def redact_credentials(text: str) -> str:
     return text
 
 
+def safe_source_line(line: str) -> str | None:
+    """Keep an exact quote only when it fits and passes outbound data checks."""
+    if len(line) > 500 or "\ufffd" in line or any(ord(ch) < 32 and ch != "\t" for ch in line):
+        return None
+    try:
+        guard.check_outbound(line)
+    except guard.Blocked:
+        return None
+    _, hits = guard.redact_echoes(line, line)
+    return None if hits else line
+
+
+def source_excerpt(line: str | None) -> str:
+    if line is None:
+        return "\n_Source line omitted by the outbound policy._\n\n"
+    delimiter = "`" * max(3, 1 + max((len(m) for m in re.findall(r"`+", line)), default=0))
+    return f"\nSource line\n\n{delimiter}text\n{line}\n{delimiter}\n\n"
+
+
 def guidelines(repo: Path, base: str, paths: list[str]) -> tuple[list[str], str | None]:
     """Load scoped guidance from one bounded, regular file on the merge-base commit."""
     try:

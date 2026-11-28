@@ -46,6 +46,8 @@ Measured with `python -m prowl killbench` (5 rounds each, Windows 11): stop pres
 
 The `killed` trace record includes `stopped_after_ms`, the time from the button press to the run stopping. When `watch` is running with the live monitor, pressing **Stop everything** pauses the watcher while keeping the monitor online; clicking **Resume watching** (`POST /api/resume`) clears `runs/STOP` and advances the kill epoch cleanly.
 
+`python -m prowl demo-kill` exercises both guards in a disposable repository. Its `KILLED` result comes from the commit guard. Its `STALE_EPOCH` result comes from the publish guard after Resume. The receipt counts Git commit and push invocations and checks for remaining fix branches. The publication transport is a counted test double. The command prints the actual timing and runs strict audit verification.
+
 ## Live monitoring
 `http://127.0.0.1:8765` refreshes every 1.5s. It shows the run list, the current step, the model's reasoning summary, each tool call and its result, guard blocks in red, cost so far, repo selection for handed-over issues, pause/resume controls, and 1-click **Approve & Publish** for staged `github.json` runs when `--publish` is enabled. It binds to localhost only and enforces `Host` + `Origin` + per-session `X-Prowl-Token` checks.
 

@@ -125,7 +125,7 @@ def test_kill_during_commit_leaves_no_branch_and_no_files(ws, monkeypatch):
 
     monkeypatch.setattr(tools.shutil, "copy2", copy_then_kill)
     try:
-        with pytest.raises(tools.Cancelled, match="not committed"):
+        with pytest.raises(tools.Cancelled, match="git commit blocked"):
             ws.propose_fix("Fix bulk threshold", "off by one")
     finally:
         trace.clear_kill()

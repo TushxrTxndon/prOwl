@@ -135,6 +135,17 @@ def test_request_changes_on_own_pr_falls_back_to_a_comment(hub):
     assert acts[-1]["status"] == "done" and fake.posts[-1][1]["event"] == "COMMENT" and "own pull request" in acts[-1]["note"]
 
 
+def test_gh_cli_keeps_http_status_and_github_validation_details(monkeypatch):
+    def command(args, *options, **kwargs):
+        body = json.dumps({"errors": ["Can not request changes on your own pull request"]})
+        return subprocess.CompletedProcess(args, 1, body, "gh: Unprocessable Entity (HTTP 422)\n")
+
+    monkeypatch.setattr(github, "_command", command)
+    with pytest.raises(github.GitHubError) as err:
+        github.gh_cli(["api", "-X", "POST"])
+    assert "HTTP 422" in str(err.value) and "own pull request" in str(err.value)
+
+
 def test_issue_triage_is_posted_as_a_comment(hub):
     w, fake, bare, tmp_path = hub
     issues, _ = events_of(w, tmp_path)

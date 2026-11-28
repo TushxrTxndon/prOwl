@@ -992,7 +992,6 @@ class Workspace:
         wt = self.ws.parent / "wt"
         subprocess.run([*GIT, "-C", str(self.repo), "worktree", "add", "-q", "-b", branch, str(wt), self.ref or "HEAD"],
                        check=True, capture_output=True)
-        aborted = False
         committed = False
         try:
             for rel in changed:
@@ -1005,17 +1004,15 @@ class Workspace:
                 else:
                     dst.unlink(missing_ok=True)
             subprocess.run([*GIT, "-C", str(wt), "add", "-A"], check=True, capture_output=True)
-            aborted = not is_live(self.run_epoch)  # last check before the one step that cannot be taken back
-            if not aborted:
-                subprocess.run([*GIT, "-C", str(wt), "commit", "-q", "-m", f"{title}\n\n{body}\n\nOpened by prOwl (AI agent)."],
-                               check=True, capture_output=True)
-                committed = True
+            self._halt_if_killed("git commit")
+            subprocess.run([*GIT, "-C", str(wt), "commit", "-q", "-m", f"{title}\n\n{body}\n\nOpened by prOwl (AI agent)."],
+                           check=True, capture_output=True)
+            self._halt_if_killed("retaining the fix branch")
+            committed = True
         finally:
             subprocess.run([*GIT, "-C", str(self.repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
             if not committed:
                 subprocess.run([*GIT, "-C", str(self.repo), "branch", "-D", branch], capture_output=True)
-        if aborted:
-            raise Cancelled("kill switch engaged; the fix was not committed and the branch was removed")
         return True
 
     def _halt_if_killed(self, action: str) -> None:
@@ -1049,20 +1046,28 @@ class Workspace:
                 self._commentable = {}  # unverified anchors stay in the review body
         return self._commentable
 
-    def _anchor(self, items: list[dict]) -> None:
+    def _anchor(self, items: list[dict], *, quote_source: bool = False) -> None:
         """Check each finding points at a real line; mark whether it sits on a line this PR changed."""
         if not items:
             return
         lines_of = self.commentable()
-        source = self.base if self.ref and not self.allow_fix else self.ws
+        source = self.base if quote_source else self.ws
         for i, f in enumerate(items, 1):
             p = guard.resolve(source, f["path"])
             if not p.is_file():
                 raise ValueError(f"finding {i}: {f['path']} is not a file in the workspace")
-            n = len(p.read_text(encoding="utf-8", errors="replace").splitlines())
-            if f["line"] > n:
-                raise ValueError(f"finding {i}: {f['path']} has {n} lines, not {f['line']}")
+            lines = p.read_text(encoding="utf-8", errors="replace").split("\n")
+            if lines[-1] == "":
+                lines.pop()
+            if f["line"] > len(lines):
+                raise ValueError(f"finding {i}: {f['path']} has {len(lines)} lines, not {f['line']}")
             f["anchored"] = lines_of is None or f["line"] in lines_of.get(f["path"], set())
+            if quote_source:
+                line = lines[f["line"] - 1]
+                if "suggestion" in f and f["suggestion"].replace("\r\n", "\n").removesuffix("\n") == line:
+                    raise ValueError(f"finding {i}: suggestion is identical to the original line; remove or change it")
+                if f["anchored"]:
+                    f["source_line"] = review.safe_source_line(line)
 
     def post_report(self, kind: str, title: str, body: str, verdict: str | None = None, findings: list | None = None) -> str:
         if kind not in ("diagnosis", "review", "triage"):
@@ -1078,7 +1083,7 @@ class Workspace:
             return "error: verdict must be request_changes, comment or approve"
         try:
             items = guard.check_findings(findings)
-            self._anchor(items)
+            self._anchor(items, quote_source=kind == "review")
         except ValueError as e:
             return f"error: {e}"
         untrusted = self._untrusted_text()
@@ -1106,6 +1111,8 @@ class Workspace:
             for f in items:
                 where = f"`{f['path']}:{f['line']}`" + ("" if f["anchored"] else " (not on a line this change touched)")
                 md += f"- **{f['severity']}** {where}: {f['body']}\n"
+                if "source_line" in f:
+                    md += review.source_excerpt(f["source_line"])
                 if f.get("suggestion"):
                     md += f"\n```suggestion\n{f['suggestion']}\n```\n\n"
         if self.fixup_branch:

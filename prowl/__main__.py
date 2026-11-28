@@ -153,6 +153,9 @@ def main() -> None:
     au.add_argument("--all", action="store_true", help="every run, the sentinel's log included")
     au.add_argument("--strict", action="store_true", help="require valid HMAC-SHA256 signatures on all records")
     sub.add_parser("kill", help="kill switch: stop every run immediately")
+    proof = sub.add_parser("demo-kill", help="exercise Stop and Resume at a real Git commit boundary and print a signed receipt")
+    proof.add_argument("--manual", action="store_true", help="wait for clicks in the live monitor")
+    proof.add_argument("--port", type=int, default=0, help="monitor port (default: an available local port)")
     sub.add_parser("monitor", help="serve the live monitor only")
     rp = sub.add_parser("replay", help="print a run's audit trail")
     rp.add_argument("run_id", nargs="?", help="defaults to the latest run")
@@ -194,6 +197,9 @@ def main() -> None:
     elif a.cmd == "kill":
         kill("cli")
         print("kill switch engaged")
+    elif a.cmd == "demo-kill":
+        from .kill_demo import run_demo
+        raise SystemExit(run_demo(a.port, a.manual))
     elif a.cmd == "monitor":
         from .dashboard import serve
         serve(background=False)

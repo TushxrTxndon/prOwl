@@ -72,7 +72,9 @@ def gh_cli(args: list[str], payload: dict | None = None, *, run_epoch: int | Non
     except (OSError, subprocess.SubprocessError) as e:
         raise GitHubError(f"gh CLI not usable: {e}")
     if r.returncode != 0:
-        raise GitHubError(f"gh {' '.join(args[:3])}: {(r.stderr or r.stdout).strip()[:400]}")
+        # gh writes the HTTP status to stderr and GitHub's validation details to stdout.
+        diagnostic = review.redact_credentials("\n".join(s.strip() for s in (r.stderr, r.stdout) if s.strip()))
+        raise GitHubError(f"gh {' '.join(args[:3])}: {diagnostic[:800]}")
     return r.stdout
 
 
@@ -510,7 +512,7 @@ def publish(event: dict, res: dict, gh: GitHub | None = None, live: bool | None 
             a["status"] = "done" if live else "dry-run"
         except Cancelled as e:
             a["status"] = f"cancelled: {e}"
-            trace.log("cancelled", tool="github_publish", what=a["what"], reason=str(e))
+            trace.log("cancelled", tool="github_publish", what=a["what"], reason=str(e), code=e.code)
             break
         except StaleReview as e:
             a["status"] = f"skipped: {e}"
