@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -41,7 +42,7 @@ class FakeGH:
         if args[:3] == ["api", "-X", "POST"]:
             path = args[3]
             if self.refuse and path.endswith("/reviews") and payload["event"] == "REQUEST_CHANGES":
-                raise github.GitHubError("Can not request changes on your own pull request")
+                raise github.GitHubError("Can not request changes on your own pull request", http_status=422)
             self.posts.append((path, payload))
             return json.dumps({"html_url": f"https://github.com/{path}/1"})
         if args[1] == f"repos/{SLUG}/pulls/1" and args[1] not in self.data:
@@ -280,7 +281,7 @@ def test_422_stale_line_comment_falls_back_to_review_body_and_rechecks_guard(hub
     def stale_422(args, payload=None):
         if args[:3] == ["api", "-X", "POST"] and args[3].endswith("/reviews") and payload.get("comments"):
             calls.append(payload)
-            raise github.GitHubError("HTTP 422: Pull request review thread line could not be resolved")
+            raise github.GitHubError("HTTP 422: Pull request review thread line could not be resolved", http_status=422)
         return orig_call(args, payload)
 
     acts = github.publish(pr, res, gh=github.GitHub(stale_422), live=True)
@@ -320,11 +321,102 @@ def test_ambiguous_post_error_does_not_try_a_second_review(hub):
     def lost_response(args, payload=None):
         if payload:
             attempted.append(args)
-            raise github.GitHubError("GitHub request timed out (response unknown)")
+            raise github.GitHubError("connection failed while reviewing own pull request", http_status=502)
         return fake(args)
 
     acts = github.publish(pr, res, gh=github.GitHub(lost_response), live=True)
     assert len(attempted) == 1 and acts[-1]["status"].startswith("failed:")
+    assert acts[-1]["delivery"] == "unknown"
+    github.publish(pr, res, gh=github.GitHub(lost_response), live=True)
+    assert len(attempted) == 1
+
+
+def test_concurrent_approvals_send_one_review(hub):
+    w, fake, _, tmp_path = hub
+    _, found = events_of(w, tmp_path)
+    pr = found["pull_request"]
+    res = daemon.handle(pr, ScriptedBackend(review_script(trace.ROOT / pr["repo"], pr["ref"])[-1:]), retry=False)
+
+    def send(_):
+        return github.publish(pr, res, gh=github.GitHub(fake), live=True)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        receipts = list(pool.map(send, range(2)))
+    assert len(fake.posts) == 1
+    assert all(actions[0]["status"] == "done" for actions in receipts)
+
+
+def test_approval_retry_keeps_already_posted_draft(hub):
+    w, fake, _, tmp_path = hub
+    _, found = events_of(w, tmp_path)
+    pr = found["pull_request"]
+    res = daemon.handle(pr, ScriptedBackend(review_script(trace.ROOT / pr["repo"], pr["ref"])), retry=False)
+
+    def refuse_review(args, payload=None):
+        if payload is not None and args[3].endswith("/reviews"):
+            raise github.GitHubError("GitHub refused the review", http_status=403)
+        return fake(args, payload)
+
+    first = github.publish(pr, res, gh=github.GitHub(refuse_review), live=True)
+    assert [a["status"] for a in first] == ["done", "done", "dry-run"]
+    assert len(fake.posts) == 1
+    second = github.publish(pr, res, gh=github.GitHub(fake), live=True)
+    assert [a["status"] for a in second] == ["done", "done", "done"]
+    assert [path for path, _ in fake.posts] == [f"repos/{SLUG}/pulls", f"repos/{SLUG}/pulls/1/reviews"]
+
+
+def test_interrupted_write_is_not_resent_on_restart(hub, monkeypatch):
+    w, fake, _, tmp_path = hub
+    _, found = events_of(w, tmp_path)
+    pr = found["pull_request"]
+    backend = ScriptedBackend(review_script(trace.ROOT / pr["repo"], pr["ref"])[-1:])
+    run_agent = daemon.agent.run
+    monkeypatch.setattr(daemon.agent, "run", lambda event, _: run_agent(event, backend))
+    monkeypatch.setenv("PROWL_GITHUB_PUBLISH", "1")
+
+    def crash_after_accepting(args, payload=None):
+        result = fake(args, payload)
+        if payload is not None:
+            raise SystemExit("simulated loss of the local process")
+        return result
+
+    publish = github.publish
+    monkeypatch.setattr(github, "publish", lambda *args, **kw: publish(*args, gh=github.GitHub(crash_after_accepting), **kw))
+    checkpoint = tmp_path / "publication" / "claimed.json"
+    with pytest.raises(SystemExit):
+        daemon.handle_claimed_event(pr, checkpoint)
+    trace.clear_kill()  # restarting watch advances the epoch
+
+    def unexpected_run(*args, **kwargs):
+        pytest.fail("recovery opened a fresh model run")
+
+    monkeypatch.setattr(daemon.agent, "run", unexpected_run)
+    res = daemon.handle_claimed_event(pr, checkpoint)
+    journal = daemon.OUTBOX / res["run_id"] / "github.json"
+    receipt = json.loads(journal.read_text())[0]
+    assert receipt["delivery"] == "unknown" and "after restart" in receipt["status"]
+    assert len(fake.posts) == 1
+
+
+def test_discovery_recovers_without_duplicate_events_after_checkpoint_failure(tmp_path, monkeypatch):
+    trace.clear_kill()
+    repo = tmp_path / "shop"
+    make_demo_repo(repo)
+    state = tmp_path / "checkpoint.json"
+    inbox = tmp_path / "inbox"
+    monkeypatch.setattr(daemon, "INBOX", inbox)
+    sentinel = Sentinel([str(repo)], state_file=state, pr_only=True, deliver=daemon.enqueue_detected)
+
+    def unavailable():
+        raise OSError("simulated failure saving the discovery checkpoint")
+
+    monkeypatch.setattr(sentinel, "_save", unavailable)
+    assert sentinel.poll() == [] and not state.exists()
+    queued, = inbox.glob("*.json")
+    assert json.loads(queued.read_text())["type"] == "pull_request"
+    restarted = Sentinel([str(repo)], state_file=state, pr_only=True, deliver=daemon.enqueue_detected)
+    assert len(restarted.poll()) == 1 and restarted.poll() == []
+    assert list(inbox.glob("*.json")) == [queued]
 
 
 def test_pr_only_mode_and_draft_ready_transition(hub):

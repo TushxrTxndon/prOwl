@@ -160,7 +160,11 @@ def approve_publish(run_id: str) -> dict:
     if not gh_json.is_file():
         raise ValueError("no staged GitHub actions for this run")
     staged = json.loads(gh_json.read_text(encoding="utf-8"))
-    if not isinstance(staged, list) or not any(isinstance(a, dict) and a.get("status") == "dry-run" for a in staged):
+    if not isinstance(staged, list) or not all(isinstance(a, dict) for a in staged):
+        raise ValueError("invalid staged GitHub actions")
+    if any(a.get("delivery") in {"sending", "unknown"} for a in staged):
+        raise ValueError("A previous GitHub write may have succeeded. Check its remote result before trying again.")
+    if not any(a.get("status") == "dry-run" for a in staged):
         raise ValueError("no pending dry-run GitHub actions for this run")
     recs = _read(run_id)
     start = next((r for r in recs if r.get("kind") == "run_start"), {})

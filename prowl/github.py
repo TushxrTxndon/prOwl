@@ -14,12 +14,13 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 
 from . import guard, review
 from .tools import GIT, OUTBOX, _kill_tree
-from .trace import ROOT, RUNS, Cancelled, Trace, _atomic_write, assert_live, epoch, killed
+from .trace import ROOT, RUNS, Cancelled, Trace, _atomic_write, _file_lock, assert_live, epoch, killed
 
 STATE = RUNS / "github.json"
 MARK = "<!-- prowl -->"  # on everything prOwl posts, so it never triages its own issues
@@ -28,10 +29,13 @@ SYNC_EVERY_S = 30
 MAX_NEW_ISSUES = 5
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 CRED = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]  # git auth via gh, no token here
+_PUBLISH_LOCK = threading.Lock()  # deliberately independent of the kill switch and signed trace locks
 
 
 class GitHubError(Exception):
-    pass
+    def __init__(self, message: str, http_status: int | None = None):
+        super().__init__(message)
+        self.http_status = http_status
 
 
 class StaleReview(GitHubError):
@@ -74,7 +78,8 @@ def gh_cli(args: list[str], payload: dict | None = None, *, run_epoch: int | Non
     if r.returncode != 0:
         # gh writes the HTTP status to stderr and GitHub's validation details to stdout.
         diagnostic = review.redact_credentials("\n".join(s.strip() for s in (r.stderr, r.stdout) if s.strip()))
-        raise GitHubError(f"gh {' '.join(args[:3])}: {diagnostic[:800]}")
+        match = re.search(r"\(HTTP (\d{3})\)", r.stderr)
+        raise GitHubError(f"gh {' '.join(args[:3])}: {diagnostic[:800]}", int(match[1]) if match else None)
     return r.stdout
 
 
@@ -185,12 +190,13 @@ def annotate(rel: str, branch: str | None, event: dict) -> dict:
 
 class GitHubWatcher:
     def __init__(self, slugs: list[str], gh: GitHub | None = None, remote=None, every_s: float = SYNC_EVERY_S,
-                 pr_only: bool = False):
+                 pr_only: bool = False, deliver=None):
         for s in slugs:
             guard.validate_slug(s)
         self.slugs, self.gh, self.every_s = slugs, gh or GitHub(), every_s
         self.remote = remote or (lambda slug: f"https://github.com/{slug}.git")
         self.pr_only = pr_only
+        self.deliver = deliver
         self.last = 0.0
         self.trace = Trace("_github")
 
@@ -343,6 +349,9 @@ class GitHubWatcher:
             "slug": slug, "default": default, "prs": prs,
             "issues_seen": sorted(seen), "actions_seen": sorted(actions_seen),
         }
+        if self.deliver:
+            for event in events:
+                self.deliver(event)
         _save(state)
         self.trace.log("github_synced", slug=slug, default=default, open_prs=sorted(prs),
                        new_issues=emitted_issues)
@@ -453,13 +462,13 @@ def _require_current_pr(gh: GitHub, event: dict) -> None:
 
 
 def _post_review_with_fallbacks(gh: GitHub, event: dict, act: dict, err: GitHubError, run_epoch: int | None):
-    if not act["path"].endswith("/reviews"):
+    if not act["path"].endswith("/reviews") or err.http_status != 422:
         raise err
     err_l = str(err).lower()
     slug = event["github"]["slug"]
     new_payload = dict(act["payload"])
     notes = []
-    if new_payload.get("comments") and "422" in err_l and any(k in err_l for k in ("line", "thread", "position")):
+    if new_payload.get("comments") and any(k in err_l for k in ("line", "thread", "position")):
         extra = "\n\n**Line findings (detached from diff)**\n" + "".join(
             f"\n- `{c['path']}:{c['line']}`: {c['body']}" for c in new_payload["comments"]
         )
@@ -481,16 +490,47 @@ def _post_review_with_fallbacks(gh: GitHub, event: dict, act: dict, err: GitHubE
 
 def publish(event: dict, res: dict, gh: GitHub | None = None, live: bool | None = None, run_epoch: int | None = None) -> list[dict]:
     """Carry out plan(): live when publishing is enabled, otherwise a dry run that only records the plan."""
+    run_epoch = epoch() if run_epoch is None else run_epoch
+    box = OUTBOX / res["run_id"]
+    with _file_lock(RUNS / res["run_id"] / "publish.lock", local_lock=_PUBLISH_LOCK):
+        return _publish(event, res, gh, live, run_epoch, box)
+
+
+def _restore_publication(box: Path, acts: list[dict]) -> None:
+    """Retain remote receipts and fail closed if the result of a write is unknown."""
+    raw = _read(box, "github.json")
+    if not raw:
+        return
+    previous = json.loads(raw)
+    if not isinstance(previous, list) or not all(isinstance(a, dict) for a in previous):
+        raise GitHubError("invalid GitHub publication journal")
+    settled = [a for a in previous if a.get("status") == "done" or a.get("delivery") in {"sending", "unknown"}]
+    keys = ("do", "path", "branch", "what")
+    for saved in settled:
+        act = next((a for a in acts if all(a.get(k) == saved.get(k) for k in keys)), None)
+        if act is None:
+            raise GitHubError("publication plan changed after a GitHub write was attempted")
+        act.update(saved)
+        if saved.get("delivery") == "sending":
+            act.update(status="failed: delivery uncertain after restart; check GitHub before trying again", delivery="unknown")
+
+
+def _publish(event: dict, res: dict, gh: GitHub | None, live: bool | None, run_epoch: int, box: Path) -> list[dict]:
     acts = plan(event, res)
     if not acts:
         return []
+    _restore_publication(box, acts)
     hitl = os.getenv("PROWL_GITHUB_HITL", "").strip() == "1"
     live = (publishing() and not hitl) if live is None else live
     gh = gh or GitHub()
     repo, slug = ROOT / event["repo"], event["github"]["slug"]
     trace = Trace(res["run_id"])
     trace.step, trace.cost = res.get("steps", 0), res.get("cost_usd", 0)
-    for a in acts:
+    for index, a in enumerate(acts):
+        if a.get("status") == "done":
+            continue
+        if a.get("delivery") == "unknown":
+            break
         try:
             assert_live(run_epoch, a["what"])
             if live and event["type"] == "pull_request":
@@ -498,35 +538,58 @@ def publish(event: dict, res: dict, gh: GitHub | None = None, live: bool | None 
                 assert_live(run_epoch, a["what"])
             if a["do"] == "push":
                 guard.check_branch(a["branch"])
-                if live:
-                    _git(repo, *CRED, "push", "-q", "origin", f"refs/heads/{a['branch']}:refs/heads/{a['branch']}",
-                         run_epoch=run_epoch)
             else:
                 guard.check_github_call(slug, a["path"], a["payload"])
-                if live:
+            if live:
+                # Record intent before the irreversible call. A crash can leave delivery unknown, never re-send blindly.
+                a.update(status="sending", delivery="sending")
+                _write_report(box, acts, live)
+                trace.log("github_dispatch", what=a["what"], live=True)
+                assert_live(run_epoch, a["what"])
+                if a["do"] == "push":
+                    _git(repo, *CRED, "push", "-q", "origin", f"refs/heads/{a['branch']}:refs/heads/{a['branch']}",
+                         run_epoch=run_epoch)
+                else:
                     try:
                         out = gh.post(a["path"], a["payload"], run_epoch=run_epoch)
                     except GitHubError as e:
                         out = _post_review_with_fallbacks(gh, event, a, e, run_epoch)
                     a["url"] = (out or {}).get("html_url")
+                a.pop("delivery")
             a["status"] = "done" if live else "dry-run"
+            if live:
+                for pending in acts[index + 1:]:
+                    pending.setdefault("status", "dry-run")  # a restart can continue after the last acknowledgement
         except Cancelled as e:
             a["status"] = f"cancelled: {e}"
+            if a.get("delivery") == "sending":
+                a.update(delivery="unknown", note="Delivery uncertain. Check GitHub before trying again.")
+            _write_report(box, acts, live)
             trace.log("cancelled", tool="github_publish", what=a["what"], reason=str(e), code=e.code)
             break
         except StaleReview as e:
             a["status"] = f"skipped: {e}"
         except (guard.Blocked, GitHubError, subprocess.SubprocessError, OSError) as e:
             a["status"] = f"failed: {type(e).__name__}: {str(e)[:300]}"
-        trace.log("github_publish", what=a["what"], status=a["status"], url=a.get("url"), live=live)
-        if a["status"].startswith(("failed", "skipped")):
+            if a.get("delivery") == "sending":
+                status = getattr(e, "http_status", None)
+                if status is not None and 400 <= status < 500 and status != 408:
+                    a.pop("delivery")
+                    a.update(status="dry-run", note=f"GitHub rejected the write (HTTP {status}). Approve to retry.")
+                else:
+                    a.update(delivery="unknown", note="Delivery uncertain. Check GitHub before trying again.")
+        if live:
+            _write_report(box, acts, live)
+        trace.log("github_publish", what=a["what"], status=a["status"], url=a.get("url"), note=a.get("note"), live=live)
+        if a["status"].startswith(("failed", "skipped")) or (live and a["status"] == "dry-run"):
             break  # later steps (a PR from a branch that was not pushed) depend on earlier ones
-    _write_report(OUTBOX / res["run_id"], acts, live)
+    _write_report(box, acts, live)
     return acts
 
 
 def _write_report(box: Path, acts: list[dict], live: bool) -> None:
-    head = ("Posted to GitHub:" if live else
+    has_delivery = live or any(a.get("status") == "done" or a.get("delivery") for a in acts)
+    head = ("GitHub publication status:" if has_delivery else
             "Dry run: nothing was posted. With `watch --publish` (PROWL_GITHUB_PUBLISH=1) prOwl would:")
     lines = [f"# GitHub\n\n{head}\n"]
     for a in acts:

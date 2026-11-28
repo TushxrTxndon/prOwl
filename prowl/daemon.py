@@ -1,4 +1,5 @@
 """The unattended loop: sentinel + inbox -> agent -> independent verification -> memory -> digest."""
+import hashlib
 import json
 import math
 import os
@@ -14,7 +15,7 @@ from urllib.parse import urlparse
 from . import agent, github, guard, memory
 from .sentinel import Sentinel, verify_branch
 from .tools import GIT, OUTBOX
-from .trace import HOME, ROOT, Cancelled, Trace, _atomic_write, assert_live, clear_kill, epoch, is_live, kill, killed
+from .trace import HOME, ROOT, Cancelled, Trace, _atomic_write, _file_lock, assert_live, clear_kill, epoch, is_live, kill, killed
 
 INBOX = HOME / "inbox"
 IN_PROGRESS = INBOX / "in_progress"
@@ -70,6 +71,18 @@ def enqueue(event: dict, tag: str = "") -> None:
     _atomic_write(INBOX / name, json.dumps(event))
 
 
+def enqueue_detected(event: dict) -> None:
+    """Persist one inbox item per observed revision, even if discovery repeats after a crash."""
+    meta = event.get("github") or {}
+    key = [event[k] for k in ("type", "repo", "source")] + [event.get("ref"), event.get("base"), meta.get("base_ref")]
+    event_id = hashlib.sha256(json.dumps(key).encode()).hexdigest()[:24]
+    name = f"detected-{event_id}-{event['type']}.json"
+    with _file_lock(INBOX / ".discovery.lock"):
+        if any((folder / name).exists() for folder in (INBOX, INBOX / "in_progress", INBOX / "done")):
+            return
+        _atomic_write(INBOX / name, json.dumps(event))
+
+
 def requeue(event: dict, delay_s: int, count: bool = True) -> None:
     attempt = event.get("attempt", 1) + (1 if count else 0)
     enqueue({**event, "attempt": attempt, "not_before": time.time() + delay_s}, f"-retry{attempt}")
@@ -106,7 +119,7 @@ def _notify_webhook(event: dict, res: dict) -> None:
         pass
 
 
-def handle(event: dict, backend=None, retry: bool = True) -> dict:
+def handle(event: dict, backend=None, retry: bool = True, save_publication=None) -> dict:
     """Run one event end to end. Returns the run result plus what was recorded about it."""
     run_epoch = epoch()
     res = agent.run(event, backend)
@@ -145,9 +158,12 @@ def handle(event: dict, backend=None, retry: bool = True) -> dict:
     else:
         memory.record(event["repo"], **entry)
         if event.get("github") and res["outcome"] != "killed" and is_live(run_epoch):
+            publication = {**res, **entry}
+            if save_publication is not None:
+                save_publication(publication)
             try:
                 assert_live(run_epoch, "github publish")
-                acts = github.publish(event, {**res, **entry}, run_epoch=run_epoch)
+                acts = github.publish(event, publication, run_epoch=run_epoch)
                 entry["github"] = [a.get("status") for a in acts]
             except Cancelled as e:
                 Trace(res["run_id"]).log("cancelled", tool="github_publish", reason=str(e))
@@ -159,6 +175,16 @@ def handle(event: dict, backend=None, retry: bool = True) -> dict:
             pass
     memory.digest()
     return {**res, **entry}
+
+
+def handle_claimed_event(event: dict, checkpoint: Path) -> dict:
+    if checkpoint.exists():
+        res = json.loads(checkpoint.read_text(encoding="utf-8"))
+        # Preserve the original run and its receipts. After a restart, the operator owns any remaining sends.
+        acts = github.publish(event, res, live=False, run_epoch=epoch())
+        Trace(res["run_id"]).log("publication_recovered", statuses=[a.get("status") for a in acts])
+        return {**res, "github": [a.get("status") for a in acts]}
+    return handle(event, save_publication=lambda res: _atomic_write(checkpoint, json.dumps(res)))
 
 
 def due_inbox_events(watched_repos: list[str] | None = None) -> list[tuple[Path, dict]]:
@@ -194,9 +220,9 @@ def watch(repos: list[str], port: int | None, poll_s: float = 5.0, github_slugs:
     in_prog.mkdir(exist_ok=True)
     done.mkdir(exist_ok=True)
     recover_in_progress()
-    hub = github.GitHubWatcher(github_slugs, pr_only=pr_only) if github_slugs else None
+    hub = github.GitHubWatcher(github_slugs, pr_only=pr_only, deliver=enqueue_detected) if github_slugs else None
     repos = repos + (hub.repos if hub else [])
-    sentinel = Sentinel(repos, pr_only=pr_only) if repos else None
+    sentinel = Sentinel(repos, pr_only=pr_only, deliver=enqueue_detected) if repos else None
     print(f"watching {', '.join(repos) or 'no repos'} + inbox/ (Ctrl+C or Stop everything)", flush=True)
     if hub:
         print("GitHub: " + ("PUBLISHING results (reviews, draft PRs, issue comments)" if github.publishing()
@@ -223,10 +249,10 @@ def watch(repos: list[str], port: int | None, poll_s: float = 5.0, github_slugs:
                     time.sleep(0.01)
                 write_hb(False)
                 print("resumed by monitor", flush=True)
-            for event in hub.poll() if hub else []:  # first, so PR branches are mirrored before the sentinel looks
-                enqueue(event)
-            for event in sentinel.poll() if sentinel else []:
-                enqueue(event)
+            if hub:  # mirror PR branches before the sentinel looks
+                hub.poll()
+            if sentinel:
+                sentinel.poll()
             due = due_inbox_events(repos)
             if pr_only:
                 due = [(path, event) for path, event in due if event["type"] == "pull_request"]
@@ -238,9 +264,11 @@ def watch(repos: list[str], port: int | None, poll_s: float = 5.0, github_slugs:
                         path.replace(claimed)
                     except FileNotFoundError:
                         continue
-                    res = handle(event)
+                    checkpoint = INBOX / "publication" / path.name
+                    res = handle_claimed_event(event, checkpoint)
                     if claimed.exists():
                         claimed.replace(path if res.get("outcome") == "killed" else done / claimed.name)
+                    checkpoint.unlink(missing_ok=True)
                     print(json.dumps({k: res.get(k) for k in ("run_id", "outcome", "cost_usd", "branch", "verified")}), flush=True)
                     if res.get("fatal_backend"):
                         print(f"backend unusable ({res.get('error')}). Event re-queued; fix .env and start watch again.", flush=True)

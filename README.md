@@ -20,6 +20,14 @@ python -m prowl demo-kill
 
 The command creates an isolated local fixture, stops it at the real Git commit guard, and resumes the monitor. It prints the measured stop latency, the three epoch values, and counts of Git commits, retained branches, and attempted GitHub writes. The old run's publish attempt is checked against a counted test transport. It finishes by running `prowl audit --strict` on the signed trace. Use `--manual --port 8765` to click the monitor controls yourself. The automated run stopped in **8 ms**, and the narrated demo recorded **13 ms**. [Demo receipt](docs/kill-receipt.json)
 
+### Reproduce publication and restart recovery
+
+```sh
+python -m pytest -q tests/test_github.py -k 'concurrent_approvals or approval_retry or interrupted_write or checkpoint_failure'
+```
+
+These tests run real Git against a local bare remote and count GitHub API calls through a fixture. They exercise simultaneous approvals, retry after a definite rejection, a lost response after acceptance, and restart after the event was queued but before the discovery checkpoint was saved.
+
 | Criterion | Evidence | One command |
 | --- | --- | --- |
 | **Autonomy (30%)** | The sentinel finds its own work: it runs the tests on every new commit and spots new branches, and the prioritized durable queue (`inbox/in_progress/`, `ci_failure`-first) takes issues. Each run ends in exactly one outcome (verified fix, report, or "needs a human"). Duplicate failures are skipped, provider outages are retried, and a morning digest is written. In GitHub mode it mirrors a repo, ingests failed Actions logs, and works on open PRs and new issues. | `python -m prowl setup-demo && python -m prowl watch --offline` |
@@ -96,6 +104,8 @@ PROWL_GITHUB_HITL=1 python -m prowl watch --github owner/repo --pr-only --publis
 
 Try the dry run in a repository where you have permission to review. `--pr-only` fetches ready PRs and skips Actions and issues. Dry-run plans are in `outbox/<run>/github.md`. The last command stages publication for approval in the monitor. `--publish` with `PROWL_GITHUB_HITL=0` allows unattended posting. Use a GitHub identity scoped to the intended repository. The selected model provider receives the PR context that the reviewer reads.
 
+The publisher records each write before sending it and saves each acknowledgement in `github.json`. Approving again after a definite rejection retries the remaining work. A confirmed push or draft is reused. On restart during publication, the watcher preserves the original run and stages any unsent actions for approval. A lost response leaves delivery uncertain and the operator can check GitHub for the outcome.
+
 prOwl keeps its own mirror under `sandbox/gh/` and polls every 30 seconds. It skips drafts and PRs from the repository's own `prowl/*` branches. A new head or changed comparison base can trigger another review. Before a GitHub write, prOwl checks that the PR is still open and ready and that its head and target branch match the review.
 
 GitHub test execution requires Docker. If its test image is unavailable, static review can proceed and the report shows which test evidence is missing. The sandbox ships with pytest. Repositories that need extra dependencies require supported base-side manifests or a compatible test image.
@@ -147,7 +157,7 @@ We used the partner tools that fit an on-call agent and skipped the rest:
 | `doctor` | One real model call: backend, model, cost |
 | `killbench [--rounds N]` | Measures the kill switch: time from pressing stop until the work has really stopped, while waiting on a model call, running tests, and in Docker until the container is gone. Writes [tests/kill/RESULTS.md](tests/kill/RESULTS.md) |
 | `sandbox` | Builds the Docker image for test runs: no network, read-only code, no secrets, non-root. Used automatically once built (`PROWL_SANDBOX=host` turns it off; `PROWL_SANDBOX_STRICT=1` forbids host fallback; without Docker, Linux uses `bwrap` or a no-network namespace) |
-| `eval [--rounds N] [--offline]` | Rebuilds the demo, runs all three scenarios end to end and scores each with 14 concrete checks. Live rounds are appended to `tests/eval/RESULTS.md`. Exits 1 if any check fails |
+| `eval [--rounds N] [--offline]` | Rebuilds the demo and runs 16 checks across three scenarios. It checks source quotes against Git and scores the head/base test comparison. Live rounds go to `tests/eval/RESULTS.md` |
 | `audit [run_id or path] [--all] [--strict]` | Recomputes the hash chain and HMAC-SHA256 signatures of an audit trail (a run, or any `trace.jsonl` such as the evidence in `tests/eval/traces/`) and names the first tampered line. On a trace signed on another machine (like the committed evidence) it checks the chain and reports the signatures as `unverified`, since they need that machine's key. `--strict` requires verified signatures |
 | `kill` | **Kill switch.** Stops everything at once and advances the kill epoch (the monitor button does the same) |
 | `demo-kill [--manual] [--port PORT]` | Stop a real staged Git commit in an isolated fixture and print a strictly audited receipt |

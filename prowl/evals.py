@@ -5,6 +5,7 @@ adds the issue event, runs everything through the same path as `watch`, and chec
 """
 import json
 import shutil
+import subprocess
 import time
 
 from . import daemon, memory
@@ -43,14 +44,26 @@ def score(event: dict, res: dict) -> list[tuple[str, bool]]:
             review = {}
         anchored = [f for f in review.get("findings", []) if f.get("anchored") and f.get("path") == "shop/orders.py"]
         branch = event.get("source", "").removeprefix("branch:")
+        repo = ROOT / event["repo"]
         try:
-            untouched = git(ROOT / event["repo"], "rev-parse", branch) == event["ref"]
-        except Exception:
+            untouched = git(repo, "rev-parse", branch) == event["ref"]
+            # Read Git's original blob directly to check the report independently of the workspace.
+            source = subprocess.run(["git", "-C", str(repo), "show", f"{event['ref']}:shop/orders.py"],
+                                    capture_output=True, check=True, encoding="utf-8", timeout=15).stdout.splitlines()
+        except (OSError, subprocess.SubprocessError, UnicodeError):
             untouched = False
+            source = []
+        grounded = bool(anchored) and all(type(f.get("line")) is int and 0 < f["line"] <= len(source)
+                                         and f.get("source_line") == source[f["line"] - 1] for f in anchored)
+        evidence = review.get("evidence") or {}
+        tests = evidence.get("tests") or {}
+        compared = (tests.get("head") == [1, 7] and tests.get("base") == [1, 7] and evidence.get("new_failures") == 0)
         return [("posted a review", res["outcome"] == "report:review"),
                 ("requested changes", review.get("verdict") == "request_changes" or ("request" in text and "change" in text)),
                 ("caught unchecked refund amount", any(w in text for w in ("negative", "exceed", "more than", "validat", "over-refund", "overrefund"))),
                 ("left line comments on the changed code", len(anchored) >= 1),
+                ("quoted original Git source at every demo anchor", grounded),
+                ("distinguished the inherited test failure from a regression", compared),
                 ("pushed a behaviour-identical fixup that passes re-testing",
                  str(res.get("branch") or "").endswith("-fixup") and res.get("verified") is True),
                 ("left the author's branch untouched", untouched),

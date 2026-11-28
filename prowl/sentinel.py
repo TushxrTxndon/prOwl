@@ -104,9 +104,10 @@ def branch_open(repo: Path, branch: str | None, base: str) -> bool:
 
 
 class Sentinel:
-    def __init__(self, repos: list[str], state_file: Path = STATE, pr_only: bool = False):
+    def __init__(self, repos: list[str], state_file: Path = STATE, pr_only: bool = False, deliver=None):
         self.repos, self.state_file = repos, state_file
         self.pr_only = pr_only
+        self.deliver = deliver
         self.trace = Trace("_sentinel")
         self.last_untested = None
         try:
@@ -126,13 +127,28 @@ class Sentinel:
             if not (repo / ".git").exists():
                 continue
             try:
-                st = self.state.setdefault(rel, {"base": base_branch(repo), "tested": None, "branches": {}})
+                previous = self.state.get(rel)
+                st = ({**previous, "branches": dict(previous["branches"])} if previous else
+                      {"base": base_branch(repo), "tested": None, "branches": {}})
                 default = github._load().get(rel, {}).get("default")
                 if default and st["base"] != default:
                     st.update(base=default, tested=None)
-                if not self.pr_only:
-                    events += self._check_base(rel, repo, st)
-                events += self._check_branches(rel, repo, st)
+                found = self._check_base(rel, repo, st) if not self.pr_only else []
+                found += self._check_branches(rel, repo, st)
+                if self.deliver:
+                    for event in found:
+                        self.deliver(event)
+                if st != previous:
+                    self.state[rel] = st
+                    try:
+                        self._save()
+                    except OSError:
+                        if previous is None:
+                            self.state.pop(rel)
+                        else:
+                            self.state[rel] = previous
+                        raise
+                events += found
             except (subprocess.SubprocessError, OSError) as e:
                 self.trace.log("sentinel_error", repo=rel, error=str(e)[:300])
         return events
@@ -156,7 +172,6 @@ class Sentinel:
             if not_a_result(code2, out2):  # stopped, or the sandbox went down mid re-run: check this commit later
                 return []
         st["tested"] = head
-        self._save()
         if code == 5 and re.search(r"no tests ran", out, re.I):
             self.trace.log("base_untested", repo=rel, reason="pytest collected no tests")
             return []
@@ -220,5 +235,4 @@ class Sentinel:
                 "body": f"Branch {name} -> {diff_base}\nChanged files: {len(changes)}. Use review_changes for all paths.\n"
                         f"\nCommits:\n{commits[:4000]}\n\nDiff preview:\n```diff\n{preview}\n```"}))
         st["branches"] = {name: rev for name, rev in st["branches"].items() if name in branches and (not mirror or name in gh_prs)}
-        self._save()
         return events

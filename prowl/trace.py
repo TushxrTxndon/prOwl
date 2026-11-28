@@ -44,9 +44,9 @@ def _kill_paths() -> tuple[Path, Path, Path]:
 
 
 @contextlib.contextmanager
-def _file_lock(lock_path: Path):
+def _file_lock(lock_path: Path, *, local_lock=_WRITE):
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with _WRITE:
+    with local_lock:
         with lock_path.open("a+b") as f:
             if os.name == "nt":
                 f.seek(0)
