@@ -8,10 +8,14 @@ from pathlib import Path
 from .trace import ROOT
 
 PR_BRANCH = "pr/42-partial-refunds"
-PR_CHANGE = '''
+# The real problems are for the review (unchecked amount, float money, wrong status on a partial refund, no tests).
+# The misspelt comment and the trailing whitespace are cosmetic: the only things the agent may fix itself.
+TRAILING = " " * 3  # written out, so editors that strip trailing whitespace cannot remove the demo's cosmetic problem
+PR_CHANGE = f'''
     def refund(self, amount: float) -> None:
         """Refund part or all of a paid order."""
-        self.paid = self.paid - amount
+        # substract the refund from what the custmer paid
+        self.paid = self.paid - amount{TRAILING}
         self.status = "refunded"
 '''
 PR_MESSAGE = ("Add partial refunds\n\nCustomers keep asking support for partial refunds, so this adds Order.refund().\n"

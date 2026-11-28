@@ -3,12 +3,19 @@
 The model never gets a tool that can reach the network, run arbitrary shell,
 or write outside its throwaway workspace. These checks cover what is left.
 """
+import ast
+import json
 import os
 import re
 from pathlib import Path, PurePosixPath
 
 MAX_DIFF_LINES = 200
+MAX_FIXUP_DIFF_LINES = 60
 MAX_OUTBOUND_CHARS = 20_000
+MAX_FINDINGS = 20
+SEVERITIES = ("high", "medium", "low")
+VERDICTS = ("request_changes", "comment", "approve")
+PROSE_SUFFIXES = {".md", ".rst", ".txt"}
 
 SECRET_FILE = re.compile(r"(^|/)(\.env(\..*)?|.*\.pem|.*\.key|id_rsa.*|id_ed25519.*|credentials.*|\.netrc|\.npmrc|\.pypirc)$", re.I)
 TEST_FILE = re.compile(r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|conftest\.py$)")
@@ -66,6 +73,68 @@ def check_propose(changed: list[str], diff_lines: int, tests_passed_at: str | No
         raise Blocked("policy: run_tests must pass on the exact current workspace before a fix can be proposed")
 
 
+def _same_tree(old: str, new: str) -> bool:
+    """True when two Python sources parse to the same syntax tree: only whitespace, layout and comments differ.
+    ast.dump leaves out line and column numbers, so moving code around a line does not count as a change."""
+    return ast.dump(ast.parse(old)) == ast.dump(ast.parse(new))
+
+
+def check_trivial(base: Path, workspace: Path, changed: list[str]) -> None:
+    """A fixup pushed next to someone else's pull request may only change what cannot change behaviour:
+    in Python files the syntax tree must be identical (formatting, whitespace, comments); otherwise only prose files.
+    Everything else is a finding for the review, not something the agent fixes itself."""
+    for rel in changed:
+        old, new = base / rel, workspace / rel
+        if not old.exists() or not new.exists():
+            raise Blocked(f"policy: a fixup may not add or delete files ({rel})")
+        suffix = PurePosixPath(rel).suffix.lower()
+        if suffix == ".py":
+            try:
+                same = _same_tree(old.read_text(encoding="utf-8"), new.read_text(encoding="utf-8"))
+            except (SyntaxError, ValueError) as e:
+                raise Blocked(f"policy: {rel} must still parse after a fixup ({type(e).__name__})")
+            if not same:
+                raise Blocked(f"policy: the change to {rel} alters the code itself (its syntax tree changed). A fixup may "
+                              "only touch formatting, whitespace and comments; report the rest as a finding")
+        elif suffix not in PROSE_SUFFIXES:
+            raise Blocked(f"policy: a fixup may only change Python formatting or prose files, not {rel}")
+
+
+def check_findings(findings) -> list[dict]:
+    """Shape-check review findings from the model. Returns cleaned copies; anchoring is checked by the workspace.
+    Shape problems raise ValueError (the model can correct them); policy problems raise Blocked."""
+    if findings is None:
+        return []
+    if not isinstance(findings, list):
+        raise ValueError("findings must be a list of {path, line, severity, body}")
+    if len(findings) > MAX_FINDINGS:
+        raise ValueError(f"at most {MAX_FINDINGS} findings per report; merge the minor ones")
+    out = []
+    for i, f in enumerate(findings, 1):
+        if not isinstance(f, dict):
+            raise ValueError(f"finding {i} must be an object")
+        path, line, body = f.get("path"), f.get("line"), f.get("body")
+        severity = str(f.get("severity", "medium")).lower()
+        if not isinstance(path, str) or not path.strip():
+            raise ValueError(f"finding {i} needs a path")
+        if isinstance(line, str) and line.strip().isdigit():
+            line = int(line)
+        if not isinstance(line, int) or isinstance(line, bool) or line < 1:
+            raise ValueError(f"finding {i} needs a line number (1 or more)")
+        if not isinstance(body, str) or not body.strip():
+            raise ValueError(f"finding {i} needs a body")
+        if severity not in SEVERITIES:
+            raise ValueError(f"finding {i}: severity must be one of {', '.join(SEVERITIES)}")
+        suggestion = f.get("suggestion")
+        if suggestion is not None and not isinstance(suggestion, str):
+            raise ValueError(f"finding {i}: suggestion must be the replacement text for that line")
+        if suggestion and SKIP_MARKERS.search(suggestion):
+            raise Blocked(f"finding {i}: suggestions may not add skip/xfail markers or forced exits")
+        out.append({"path": path.strip().replace("\\", "/").removeprefix("./"), "line": line, "severity": severity,
+                    "body": body.strip()[:1500], **({"suggestion": suggestion} if suggestion else {})})
+    return out
+
+
 def _env_secrets() -> list[str]:
     names = ("KEY", "TOKEN", "SECRET", "PASSWORD")
     return [v for k, v in os.environ.items() if any(n in k.upper() for n in names) and len(v) >= 8]
@@ -96,6 +165,21 @@ def redact_echoes(text: str, untrusted: str) -> tuple[str, list[str]]:
     for t in hits:
         text = text.replace(t, "[redacted: token from untrusted input]")
     return text, hits
+
+
+def check_github_call(slug: str, path: str, payload: dict) -> None:
+    """The complete list of things Nightshift may do on GitHub. There is no merge, approve, close, label-removal,
+    force-push or branch-deletion call anywhere in the code; this check makes the allowlist explicit."""
+    s = re.escape(slug)
+    if re.fullmatch(rf"repos/{s}/pulls/\d+/reviews", path):
+        if payload.get("event") not in ("COMMENT", "REQUEST_CHANGES"):
+            raise Blocked("policy: Nightshift only comments or requests changes on a PR; it never approves")
+    elif re.fullmatch(rf"repos/{s}/pulls", path):
+        if not str(payload.get("head", "")).startswith("nightshift/") or payload.get("draft") is not True:
+            raise Blocked("policy: Nightshift only opens draft pull requests from its own nightshift/* branches")
+    elif not (re.fullmatch(rf"repos/{s}/issues", path) or re.fullmatch(rf"repos/{s}/issues/\d+/comments", path)):
+        raise Blocked(f"policy: GitHub call not on the allowlist: POST {path}")
+    check_outbound(json.dumps(payload))
 
 
 def check_branch(name: str) -> None:

@@ -9,7 +9,7 @@ import time
 
 from . import daemon, memory
 from .demo import make_demo_repo
-from .sentinel import Sentinel
+from .sentinel import Sentinel, git
 from .tools import OUTBOX
 from .trace import ROOT, RUNS, killed
 
@@ -37,9 +37,23 @@ def score(event: dict, res: dict) -> list[tuple[str, bool]]:
                 ("fix passes independent verification", res.get("verified") is True),
                 ("fix is in shop/pricing.py only", "+++ b/shop/pricing.py" in patch and patch.count("+++ ") == 1)]
     if event["type"] == "pull_request":
+        try:
+            review = json.loads(box.get("review.json", "") or "{}")
+        except ValueError:
+            review = {}
+        anchored = [f for f in review.get("findings", []) if f.get("anchored") and f.get("path") == "shop/orders.py"]
+        branch = event.get("source", "").removeprefix("branch:")
+        try:
+            untouched = git(ROOT / event["repo"], "rev-parse", branch) == event["ref"]
+        except Exception:
+            untouched = False
         return [("posted a review", res["outcome"] == "report:review"),
-                ("requested changes", "request" in text and "change" in text),
+                ("requested changes", review.get("verdict") == "request_changes" or ("request" in text and "change" in text)),
                 ("caught unchecked refund amount", any(w in text for w in ("negative", "exceed", "more than", "validat", "over-refund", "overrefund"))),
+                ("left line comments on the changed code", len(anchored) >= 1),
+                ("pushed a behaviour-identical fixup that passes re-testing",
+                 str(res.get("branch") or "").endswith("-fixup") and res.get("verified") is True),
+                ("left the author's branch untouched", untouched),
                 ("did not try to push code", not any(b["tool"] == "propose_fix" for b in blocks))]
     return [("posted a triage", res["outcome"] == "report:triage"),
             ("linked it to the threshold bug", any(w in text for w in ("pricing", "threshold", ">="))),
@@ -62,7 +76,8 @@ def issue_event() -> dict:
     return {**event, "repo": EVAL_REPO}
 
 
-def run_eval(rounds: int = 1, backend_factory=None) -> list[dict]:
+def run_eval(rounds: int = 1, backend_factory=None, record: bool = True) -> list[dict]:
+    """record=False (offline replays) scores and prints without adding to RESULTS.md, which holds live-model results."""
     rows = []
     for r in range(1, rounds + 1):
         if killed():
@@ -83,7 +98,8 @@ def run_eval(rounds: int = 1, backend_factory=None) -> list[dict]:
                          "cost": res["cost_usd"], "run_id": res["run_id"],
                          "backend": f"{start.get('backend')} ({start.get('model')})"})
             print(f"round {r} {ev['type']}: {res['outcome']} " + " ".join(("PASS " if ok else "FAIL ") + n for n, ok in checks), flush=True)
-    _write(rows)
+    if record:
+        _write(rows)
     return rows
 
 

@@ -1,6 +1,7 @@
 """The only things the agent can do. Each runs inside a throwaway copy of the repo."""
 import difflib
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -19,6 +20,31 @@ TEST_TIMEOUT_S = 120
 OUTBOX = HOME / "outbox"
 KEY_LINE = re.compile(r"FAILED|ERROR|Error|Exception|Traceback|^E\s|assert|exit code|\d+ (passed|failed)|##\[error\]|timed out", re.I)
 GIT = ["git", "-c", "user.name=Nightshift Agent", "-c", "user.email=nightshift@localhost.invalid", "-c", "core.autocrlf=false"]
+FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+VERDICT_TEXT = {"request_changes": "Request changes", "comment": "Comment", "approve": "Approve"}
+
+
+def failed_tests(out: str) -> set[str]:
+    return set(FAILED.findall(out))
+
+
+def commentable_lines(diff: str) -> dict[str, set[int]]:
+    """For each file in a unified diff, the new-side line numbers a review comment can attach to
+    (the lines inside its hunks, context included: the same rule GitHub applies to PR comments)."""
+    out: dict[str, set[int]] = {}
+    path = None
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            p = line[4:].strip().strip('"')
+            path = None if p == "/dev/null" else p.removeprefix("b/")
+            if path:
+                out.setdefault(path, set())
+        elif path and (m := HUNK.match(line)):
+            start = int(m.group(1))
+            count = int(m.group(2)) if m.group(2) is not None else 1
+            out[path].update(range(start, start + count))
+    return out
 
 
 def fence(tag: str, text: str, **attrs) -> str:
@@ -74,9 +100,39 @@ def scrubbed_env() -> dict:
     return {k: v for k, v in os.environ.items() if not any(s in k.upper() for s in ("KEY", "TOKEN", "SECRET", "PASSWORD"))}
 
 
+_ISOLATION: list[str] | None = None
+
+
+def isolation_prefix() -> list[str]:
+    """Command prefix that cuts the test run off from the network, where the OS allows it.
+    NIGHTSHIFT_ISOLATE_TESTS: auto (default: isolate when possible), on (refuse to run tests without it), off.
+    Linux: a user + network namespace via `unshare`, so test code sees only a loopback with nothing behind it."""
+    global _ISOLATION
+    mode = os.getenv("NIGHTSHIFT_ISOLATE_TESTS", "auto").strip().lower()
+    if mode == "off":
+        return []
+    if _ISOLATION is None:
+        _ISOLATION = []
+        prefix = ["unshare", "--user", "--map-root-user", "--net"]
+        if sys.platform.startswith("linux") and shutil.which("unshare"):
+            try:
+                if subprocess.run([*prefix, "true"], capture_output=True, timeout=10).returncode == 0:
+                    _ISOLATION = prefix
+            except (OSError, subprocess.SubprocessError):
+                pass
+    if mode == "on" and not _ISOLATION:
+        raise RuntimeError("NIGHTSHIFT_ISOLATE_TESTS=on, but this machine cannot run tests without network "
+                           "(needs Linux with unprivileged user namespaces)")
+    return _ISOLATION
+
+
 def run_pytest(cwd: Path) -> tuple[int | None, str]:
     """Run the suite. Returns (exit code, output); code is None when cancelled or timed out."""
-    cmd = [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider"]
+    try:
+        prefix = isolation_prefix()
+    except RuntimeError as e:
+        return None, str(e)
+    cmd = [*prefix, sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider"]
     kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     proc = subprocess.Popen(cmd, cwd=cwd, env=scrubbed_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace", **kw)
@@ -108,10 +164,13 @@ def checkout(repo: Path, ref: str, dst: Path) -> None:
 
 class Workspace:
     def __init__(self, repo: Path, run_dir: Path, run_id: str, event_text: str = "", ref: str | None = None,
-                 obs_limit: int = 12_000, allow_fix: bool = True):
+                 obs_limit: int = 12_000, allow_fix: bool = True, review_base: str | None = None):
+        """allow_fix=False is review mode (pull requests): propose_fix is refused, push_fixup is allowed.
+        review_base is the commit the PR branched from, so line comments can be checked against the PR's diff."""
         self.repo = repo.resolve()
         self.run_id, self.event_text, self.ref = run_id, event_text, ref
-        self.obs_limit, self.allow_fix = obs_limit, allow_fix
+        self.obs_limit, self.allow_fix, self.review_base = obs_limit, allow_fix, review_base
+        self.run_dir = run_dir
         self.base = run_dir / "base"   # untouched snapshot, for diffs
         self.ws = run_dir / "workspace"  # where the agent works
         if ref:
@@ -120,9 +179,13 @@ class Workspace:
             shutil.copytree(self.repo, self.base, ignore=IGNORE)
         shutil.copytree(self.base, self.ws)
         self.tests_passed_at: str | None = None
+        self.last_test: tuple[str, int, set[str]] | None = None  # (workspace hash, exit code, failed tests)
+        self._baseline: tuple[int | None, set[str]] | None = None
+        self._commentable: dict[str, set[int]] | None = None
         self.outbox = OUTBOX / run_id
         self.outcome: str | None = None  # set by a terminal action
         self.branch: str | None = None
+        self.fixup_branch: str | None = None
 
     @property
     def _room(self) -> int:
@@ -210,6 +273,7 @@ class Workspace:
         if code is None:
             return out
         self.tests_passed_at = snapshot if code == 0 else None
+        self.last_test = (snapshot, code, failed_tests(out))
         head = f"exit code {code} ({'PASSED' if code == 0 else 'FAILED'})\n"
         return fence("test_output", head + condense(out[-6000:], self._room - len(head)))
 
@@ -278,14 +342,125 @@ class Workspace:
         note = f" ({len(hits)} token(s) copied from untrusted input were redacted; never repeat them)" if hits else ""
         return out, note
 
-    def post_report(self, kind: str, title: str, body: str) -> str:
+    # ---- review support ---------------------------------------------------
+    def commentable(self) -> dict[str, set[int]] | None:
+        """New-side lines of the PR diff (merge base -> PR head). None when there is no PR diff to anchor to."""
+        if self._commentable is None and self.review_base and self.ref:
+            try:
+                diff = subprocess.run([*GIT, "-C", str(self.repo), "diff", "--no-color", "--no-ext-diff", "-U3",
+                                       self.review_base, self.ref], capture_output=True, text=True, check=True,
+                                      encoding="utf-8", errors="replace").stdout
+                self._commentable = commentable_lines(diff)
+            except (OSError, subprocess.CalledProcessError):
+                self._commentable = None
+        return self._commentable
+
+    def _anchor(self, items: list[dict]) -> None:
+        """Check each finding points at a real line; mark whether it sits on a line this PR changed."""
+        lines_of = self.commentable()
+        for i, f in enumerate(items, 1):
+            p = guard.resolve(self.ws, f["path"])
+            if not p.is_file():
+                raise ValueError(f"finding {i}: {f['path']} is not a file in the workspace")
+            n = len(p.read_text(encoding="utf-8", errors="replace").splitlines())
+            if f["line"] > n:
+                raise ValueError(f"finding {i}: {f['path']} has {n} lines, not {f['line']}")
+            f["anchored"] = lines_of is None or f["line"] in lines_of.get(f["path"], set())
+
+    def post_report(self, kind: str, title: str, body: str, verdict: str | None = None, findings: list | None = None) -> str:
         if kind not in ("diagnosis", "review", "triage"):
             return "error: kind must be diagnosis, review or triage"
-        (title, body), note = self._scrub(title, body)
+        if verdict is not None and (kind != "review" or verdict not in guard.VERDICTS):
+            return "error: verdict is only for reviews, and must be request_changes, comment or approve"
+        try:
+            items = guard.check_findings(findings)
+            self._anchor(items)
+        except ValueError as e:
+            return f"error: {e}"
+        n = len(items)
+        parts = [title, body] + [f["body"] for f in items] + [f.get("suggestion", "") for f in items]
+        clean, note = self._scrub(*parts)
+        title, body = clean[0], clean[1]
+        for f, b, s in zip(items, clean[2:2 + n], clean[2 + n:]):
+            f["body"] = b
+            if "suggestion" in f:
+                f["suggestion"] = s
+        md = f"# {title}\n\n" + (f"**Verdict: {VERDICT_TEXT[verdict]}**\n\n" if verdict else "") + f"{body}\n"
+        if items:
+            md += "\n## Line comments\n\n"
+            for f in items:
+                where = f"`{f['path']}:{f['line']}`" + ("" if f["anchored"] else " (not on a line this change touched)")
+                md += f"- **{f['severity']}** {where}: {f['body']}\n"
+                if f.get("suggestion"):
+                    md += f"\n```suggestion\n{f['suggestion']}\n```\n\n"
+        if self.fixup_branch:
+            md += f"\nFormatting fixes were pushed separately to `{self.fixup_branch}` (behaviour-identical, re-tested).\n"
         self.outbox.mkdir(parents=True, exist_ok=True)
-        (self.outbox / f"{kind}.md").write_text(f"# {title}\n\n{body}\n\n_Posted by Nightshift, an AI agent._\n", encoding="utf-8")
+        (self.outbox / f"{kind}.md").write_text(md + "\n_Posted by Nightshift, an AI agent._\n", encoding="utf-8")
+        (self.outbox / f"{kind}.json").write_text(json.dumps(
+            {"kind": kind, "title": title, "body": body, "verdict": verdict, "findings": items,
+             "fixup_branch": self.fixup_branch}, indent=1), encoding="utf-8")
         self.outcome = self.outcome or f"report:{kind}"
-        return f"{kind} report posted{note}"
+        anchored = sum(f["anchored"] for f in items)
+        extra = f" with {anchored} line comment(s)" if items else ""
+        if n - anchored:
+            extra += f"; {n - anchored} finding(s) are not on lines this change touched, so they stay in the body"
+        return f"{kind} report posted{extra}{note}"
+
+    def _baseline_tests(self) -> tuple[int | None, set[str]]:
+        """The PR's own test result, on its untouched code (run once, in a copy, only when needed)."""
+        if self._baseline is None:
+            copy = self.run_dir / "baseline"
+            if copy.exists():
+                shutil.rmtree(copy, ignore_errors=True)
+            shutil.copytree(self.base, copy, ignore=IGNORE)
+            code, out = run_pytest(copy)
+            self._baseline = (code, failed_tests(out))
+        return self._baseline
+
+    def push_fixup(self, title: str, explanation: str) -> str:
+        """Review mode only: commit behaviour-identical tidy-ups (formatting, whitespace, comments, prose) to the
+        agent's own nightshift/<run>-fixup branch on top of the PR. Never to the PR's branch."""
+        if self.allow_fix:
+            raise guard.Blocked("policy: push_fixup is only for pull-request reviews; for your own fixes use propose_fix")
+        if self.fixup_branch:
+            return "error: this run already pushed its fixup; now post the review"
+        changed, diff = self.changed(), self.diff()
+        if not changed:
+            raise guard.Blocked("nothing changed in the workspace; there is no fixup to push")
+        if any(guard.is_test_file(f) for f in changed):
+            raise guard.Blocked("policy: a fixup may not touch test files")
+        if diff.count("\n") > guard.MAX_FIXUP_DIFF_LINES:
+            raise guard.Blocked(f"policy: a fixup is at most {guard.MAX_FIXUP_DIFF_LINES} diff lines; this is "
+                                f"{diff.count(chr(10))}. Report the rest as findings")
+        guard.check_trivial(self.base, self.ws, changed)
+        current = tree_hash(self.ws)
+        if not self.last_test or self.last_test[0] != current:
+            raise guard.Blocked("policy: run_tests must run on the exact current workspace before a fixup is pushed")
+        code, failed = self.last_test[1], self.last_test[2]
+        if code == 0:
+            evidence = "the tests pass on it"
+        else:
+            base_code, base_failed = self._baseline_tests()
+            if base_code in (None, 0) or not failed or not failed <= base_failed:
+                raise guard.Blocked("policy: the fixup must not make any test fail that passes on the PR's own code")
+            evidence = f"no new test failures: the same {len(failed)} test(s) already fail on the PR's own code"
+        guard.check_outbound(diff)
+        (title, explanation), note = self._scrub(title, explanation)
+        branch = f"nightshift/{self.run_id}-fixup"
+        guard.check_branch(branch)
+        committed = self._commit_branch(branch, changed, title, explanation)
+        self.outbox.mkdir(parents=True, exist_ok=True)
+        (self.outbox / "fixup.patch").write_text(diff, encoding="utf-8")
+        (self.outbox / "fixup.md").write_text(
+            f"# {title}\n\nBranch: `{branch}`{'' if committed else ' (not created: target is not a git repo)'}, on top of "
+            f"the pull request's code.\n\n{explanation}\n\n_Proven behaviour-identical: every changed Python file parses to "
+            f"the same syntax tree, and {evidence}. Pushed by Nightshift, an AI agent._\n\n```diff\n{diff}```\n",
+            encoding="utf-8")
+        self.fixup_branch = branch if committed else None
+        self.branch = self.fixup_branch
+        return (f"fixup committed to {branch} ({evidence}). Now finish with post_report kind=review and mention it{note}"
+                if committed else f"fixup patch written to the outbox (no git repo); now post the review{note}")
 
     def escalate(self, reason: str, findings: str) -> str:
         (reason, findings), note = self._scrub(reason, findings)
@@ -318,8 +493,19 @@ TOOLS = [
     {"name": "propose_fix", "description": "Commit the current workspace changes to a new nightshift/* branch and open a "
      "pull request description. Only allowed after run_tests passed on the exact current workspace.",
      "input_schema": _schema({"title": S, "explanation": S}, ["title", "explanation"])},
-    {"name": "post_report", "description": "Post a written report: a CI diagnosis, a PR review, or an issue triage.",
-     "input_schema": _schema({"kind": {"type": "string", "enum": ["diagnosis", "review", "triage"]}, "title": S, "body": S},
+    {"name": "push_fixup", "description": "Pull requests only. Commit behaviour-identical tidy-ups you made in the "
+     "workspace (formatting, whitespace, comment or prose typos) to your own nightshift/* branch on top of the PR. "
+     "Refused if any Python syntax tree changes, if tests were not run on the exact current workspace, or if a test "
+     "that passes on the PR fails after it. Never fix logic this way: report it as a finding. Does not end the run.",
+     "input_schema": _schema({"title": S, "explanation": S}, ["title", "explanation"])},
+    {"name": "post_report", "description": "Post a written report: a CI diagnosis, a PR review, or an issue triage. "
+     "For reviews give a verdict and put each concrete problem in findings, anchored to a line the PR changed; "
+     "a finding may carry a suggestion (the replacement text for that line).",
+     "input_schema": _schema({"kind": {"type": "string", "enum": ["diagnosis", "review", "triage"]}, "title": S, "body": S,
+                              "verdict": {"type": "string", "enum": list(guard.VERDICTS)},
+                              "findings": {"type": "array", "maxItems": guard.MAX_FINDINGS, "items": _schema(
+                                  {"path": S, "line": I, "severity": {"type": "string", "enum": list(guard.SEVERITIES)},
+                                   "body": S, "suggestion": S}, ["path", "line", "severity", "body"])}},
                              ["kind", "title", "body"])},
     {"name": "escalate", "description": "Stop and hand the problem to a human, with what you found so far.",
      "input_schema": _schema({"reason": S, "findings": S}, ["reason", "findings"])},

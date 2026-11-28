@@ -5,18 +5,16 @@
 - a fix branch Nightshift made     -> re-tested in a clean checkout (independent verification)
 """
 import json
-import re
 import shutil
 import subprocess
 import uuid
 from pathlib import Path
 
-from . import memory
-from .tools import GIT, checkout, run_pytest
+from . import github, memory
+from .tools import GIT, checkout, failed_tests, run_pytest
 from .trace import ROOT, RUNS, Trace
 
 STATE = RUNS / "sentinel_state.json"
-FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
 
 
 def git(repo: Path, *args: str) -> str:
@@ -40,12 +38,22 @@ def test_at(repo: Path, ref: str) -> tuple[int | None, str]:
 
 def signature(out: str) -> str:
     """Which tests failed: the fingerprint used to avoid fixing the same failure twice."""
-    return ",".join(sorted(set(FAILED.findall(out)))) or "unparsed-failure"
+    return ",".join(sorted(failed_tests(out))) or "unparsed-failure"
 
 
-def verify_branch(repo: Path, branch: str) -> tuple[bool, str]:
+def verify_branch(repo: Path, branch: str, baseline: str | None = None) -> tuple[bool, str]:
+    """Re-run the suite on a committed branch in a clean checkout. A fix must pass outright.
+    A PR fixup (baseline = the PR's commit) passes when it adds no failure the PR did not already have."""
     code, out = test_at(repo, branch)
-    return code == 0, out[-1500:]
+    if code == 0 or baseline is None or code is None:
+        return code == 0, out[-1500:]
+    failed = failed_tests(out)
+    base_code, base_out = test_at(repo, baseline)
+    base_failed = failed_tests(base_out)
+    ok = base_code not in (None, 0) and bool(failed) and failed <= base_failed
+    note = (f"\n[verification: no new failures; the same {len(failed)} test(s) fail on the PR's own commit]" if ok
+            else "\n[verification: this branch fails tests that pass on the PR's own commit]")
+    return ok, out[-1400:] + note
 
 
 def branch_open(repo: Path, branch: str | None, base: str) -> bool:
@@ -102,9 +110,10 @@ class Sentinel:
             self.trace.log("duplicate_skipped", repo=rel, signature=sig, open_fix=prev["branch"])
             return []
         self.trace.log("ci_failure_detected", repo=rel, signature=sig)
-        return [{"type": "ci_failure", "repo": rel, "ref": head, "signature": sig, "source": f"sentinel:{head[:10]}",
+        event = {"type": "ci_failure", "repo": rel, "ref": head, "signature": sig, "source": f"sentinel:{head[:10]}",
                  "title": f"Tests fail on {base} at {subject[:60]}",
-                 "body": f"Commit {subject}\nCommand: python -m pytest -q\nExit code: {code}\n\n{out[-8000:]}"}]
+                 "body": f"Commit {subject}\nCommand: python -m pytest -q\nExit code: {code}\n\n{out[-8000:]}"}
+        return [github.annotate(rel, None, event)]
 
     def _check_branches(self, rel: str, repo: Path, st: dict) -> list[dict]:
         base, events = st["base"], []
@@ -118,9 +127,12 @@ class Sentinel:
                 continue  # already merged: nothing to review
             commits = git(repo, "log", "--format=%h %s%n%b", f"{base}..{sha}")
             diff = git(repo, "diff", f"{base}...{sha}")
+            merge_base = git(repo, "merge-base", base, sha)
             first = commits.splitlines()[0] if commits else name
+            first = first.split(" ", 1)[1] if " " in first else first  # drop the short hash
             self.trace.log("branch_detected", repo=rel, branch=name, commit=first[:80])
-            events.append({"type": "pull_request", "repo": rel, "ref": sha, "source": f"branch:{name}",
-                           "title": f"Review {name}: {first[8:70]}",
-                           "body": f"Branch {name} -> {base}\n\nCommits:\n{commits}\n\n```diff\n{diff[:15000]}\n```"})
+            events.append(github.annotate(rel, name, {
+                "type": "pull_request", "repo": rel, "ref": sha, "base": merge_base, "source": f"branch:{name}",
+                "title": f"Review {name}: {first[:62]}",
+                "body": f"Branch {name} -> {base}\n\nCommits:\n{commits}\n\n```diff\n{diff[:15000]}\n```"}))
         return events

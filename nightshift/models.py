@@ -47,6 +47,10 @@ class BackendError(Exception):
         self.fatal = fatal
 
 
+class NoRecording(BackendError):
+    """Offline replay mode has no recorded decisions for this event."""
+
+
 def clip(text: str, n: int) -> str:
     text = str(text)
     return text if len(text) <= n else text[: n - 1] + "…"
@@ -144,8 +148,12 @@ def compact_action(name: str, args: dict) -> str:
 
 def json_protocol(tools: list) -> str:
     """Appended to the system prompt for backends without native tool calling."""
-    def arg(name: str, spec: dict) -> str:
-        return f"{name}: {'|'.join(spec['enum'])}" if "enum" in spec else name  # allowed values, as the native schema has
+    def arg(name: str, spec: dict) -> str:  # allowed values and shapes, as the native schema has them
+        if "enum" in spec:
+            return f"{name}: {'|'.join(spec['enum'])}"
+        if spec.get("type") == "array" and "properties" in spec.get("items", {}):
+            return f"{name}: [{{{', '.join(arg(k, v) for k, v in spec['items']['properties'].items())}}}]"
+        return name
 
     lines = [f"- {t['name']}({', '.join(arg(k, v) for k, v in t['input_schema']['properties'].items())}): {t['description']}"
              for t in tools]
@@ -366,12 +374,21 @@ class ScriptedBackend:
 
     @classmethod
     def from_trace(cls, path: Path) -> "ScriptedBackend":
-        steps = []
+        """Replay the model's recorded decisions against live tools: the guard, tests and git all run for real."""
+        steps, recorded = [], "?"
         for line in Path(path).read_text(encoding="utf-8").splitlines():
             rec = json.loads(line)
+            if rec["kind"] == "run_start":
+                recorded = f"{rec.get('backend')} {rec.get('model')}"
             if rec["kind"] == "model":
-                steps += [{"tool": c["tool"], "args": c["input"]} for c in rec.get("tool_calls", [])]
-        return cls(steps)
+                calls = rec.get("tool_calls", [])
+                steps += [{"tool": c["tool"], "args": c["input"],  # the recorded reasoning travels with its action
+                           **({"text": rec.get("text", ""), "thinking": rec.get("thinking", "")} if i == 0 else {})}
+                          for i, c in enumerate(calls)]
+        b = cls(steps)
+        b.name, b.model = "replay", f"recorded {recorded}"
+        return b
+
 
     def start(self, task: str, event_view: str, run_id: str) -> None:
         self.i = 0
@@ -388,22 +405,46 @@ class ScriptedBackend:
             self.i += 1
         if "say" in s:
             return Reply([], stop="end_turn", text=s["say"])
-        return Reply([Call(f"s{self.i}", s["tool"], s.get("args", {}))], stop="tool_use")
+        return Reply([Call(f"s{self.i}", s["tool"], s.get("args", {}))], stop="tool_use",
+                     text=s.get("text", ""), thinking=s.get("thinking", ""))
 
     def observe(self, results: list) -> None:
         self.seen += results
 
 
-def make_backend(system_full: str, system_compact: str, tools: list):
+REPLAYS = Path(__file__).resolve().parent.parent / "examples" / "replays"
+
+
+def _same_event(a: str, b: str) -> bool:
+    mask = lambda t: re.sub(r"\b[0-9a-f]{7,40}\b", "#", t or "")  # commit hashes differ every time the demo is built
+    return mask(a) == mask(b)
+
+
+def replay_for(event: dict | None) -> "ScriptedBackend":
+    """NIGHTSHIFT_REPLAY_TRACE, or the recording in examples/replays/ made for an event like this one."""
+    if os.getenv("NIGHTSHIFT_REPLAY_TRACE"):
+        return ScriptedBackend.from_trace(Path(os.environ["NIGHTSHIFT_REPLAY_TRACE"]))
+    if event is None:
+        raise NoRecording("Offline replay needs an event to look up its recording.")
+    for path in sorted(REPLAYS.glob("*.jsonl")):
+        first = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
+        ev = first.get("event", {}) if first.get("kind") == "run_start" else {}
+        if ev.get("type") == event.get("type") and _same_event(ev.get("title", ""), event.get("title", "")):
+            return ScriptedBackend.from_trace(path)
+    raise NoRecording(f"No recording matches this {event.get('type')} event ({event.get('title', '')[:80]!r}).")
+
+
+def make_backend(system_full: str, system_compact: str, tools: list, event: dict | None = None):
     """NIGHTSHIFT_BACKEND = auto | anthropic | treg | claude-code | replay.
-    auto: Anthropic key, then Treg token, then a logged-in Claude Code on this machine."""
+    auto: Anthropic key, then Treg token, then a logged-in Claude Code on this machine.
+    replay: no model at all; recorded decisions for the demo scenarios (examples/replays/), see replay_for()."""
     choice = os.getenv("NIGHTSHIFT_BACKEND", "auto").strip().lower()
     valid = ("auto", "anthropic", "treg", "claude-code", "replay", "none")
     if choice not in valid:
         raise BackendError(f"NIGHTSHIFT_BACKEND={choice!r} is not a backend; use one of {', '.join(valid[:5])}. "
                            "(Model names go in NIGHTSHIFT_CLAUDE_MODEL / NIGHTSHIFT_MODEL / NIGHTSHIFT_TREG_MODEL.)", fatal=True)
     if choice == "replay":
-        return ScriptedBackend.from_trace(Path(os.environ["NIGHTSHIFT_REPLAY_TRACE"]))
+        return replay_for(event)
     if choice == "anthropic" or (choice == "auto" and os.getenv("ANTHROPIC_API_KEY")):
         return AnthropicBackend(os.getenv("NIGHTSHIFT_MODEL", "claude-opus-5-5"), os.getenv("NIGHTSHIFT_EFFORT", "high"),
                                 system_full, tools)

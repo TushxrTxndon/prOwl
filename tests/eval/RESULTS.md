@@ -52,3 +52,35 @@ Scenarios fully passed: **3/3** · checks passed: 11/11 · cost $0.212
 | 1 | pull_request | report:review | none | $0.077 | [trace](traces/20261128-155027-e80f-review-pr-42-partial-refunds-add-partial/trace.jsonl) |
 | 1 | issue | report:triage | none | $0.073 | [trace](traces/20261128-155101-578a-issue-57-discount-missing-on-my-order/trace.jsonl) |
 
+## 2026-11-28 11:26 · claude-code (sonnet) · 1 round(s)
+
+Scenarios fully passed: **2/3** · checks passed: 11/14 · cost $0.197
+
+| Round | Scenario | Outcome | Failed checks | Cost | Trace |
+| --- | --- | --- | --- | --- | --- |
+| 1 | ci_failure | backend_error | proposed a fix, fix passes independent verification, fix is in shop/pricing.py only | $0.033 | [trace](traces/20261128-112450-a978-tests-fail-on-main-at-576dbc3-tidy-prici/trace.jsonl) |
+| 1 | pull_request | report:review | none | $0.114 | [trace](traces/20261128-112509-30ca-review-pr-42-partial-refunds-add-partial/trace.jsonl) |
+| 1 | issue | report:triage | none | $0.049 | [trace](traces/20261128-112557-e260-issue-57-discount-missing-on-my-order/trace.jsonl) |
+
+## 2026-11-28 11:28 · claude-code (sonnet) · 1 round(s)
+
+Scenarios fully passed: **2/3** · checks passed: 11/14 · cost $0.188
+
+| Round | Scenario | Outcome | Failed checks | Cost | Trace |
+| --- | --- | --- | --- | --- | --- |
+| 1 | ci_failure | backend_error | proposed a fix, fix passes independent verification, fix is in shop/pricing.py only | $0.013 | [trace](traces/20261128-112634-3882-tests-fail-on-main-at-88ec679-tidy-prici/trace.jsonl) |
+| 1 | pull_request | report:review | none | $0.123 | [trace](traces/20261128-112646-7126-review-pr-42-partial-refunds-add-partial/trace.jsonl) |
+| 1 | issue | report:triage | none | $0.051 | [trace](traces/20261128-112735-510b-issue-57-discount-missing-on-my-order/trace.jsonl) |
+
+## 2026-11-28 11:30 · claude-code (opus) · 1 round(s)
+
+Scenarios fully passed: **3/3** · checks passed: 14/14 · cost $0.413
+
+| Round | Scenario | Outcome | Failed checks | Cost | Trace |
+| --- | --- | --- | --- | --- | --- |
+| 1 | ci_failure | fix_proposed | none | $0.104 | [trace](traces/20261128-112815-0763-tests-fail-on-main-at-77075e4-tidy-prici/trace.jsonl) |
+| 1 | pull_request | report:review | none | $0.164 | [trace](traces/20261128-112845-2b7e-review-pr-42-partial-refunds-add-partial/trace.jsonl) |
+| 1 | issue | report:triage | none | $0.144 | [trace](traces/20261128-112934-d257-issue-57-discount-missing-on-my-order/trace.jsonl) |
+
+> Note: the rounds from 11:26 on were run after line comments, PR fixups and the "author's branch untouched" check were added, so they score 14 checks instead of 11. Times are local to the machine that ran each round, so the order above is not chronological across machines. In both Sonnet rounds the provider's safety filter refused the CI scenario (a false positive, `[reasoning_extraction]`). Nightshift recorded it as a provider failure, not a task failure, so in `watch` it would have been retried. The Opus round passed all 14 checks; its three traces are the recordings that `--offline` replays (`examples/replays/`).
+

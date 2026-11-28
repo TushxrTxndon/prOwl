@@ -1,0 +1,27 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements.txt
+      # offline: guardrails, end-to-end runs with a scripted model, GitHub mode against a local remote,
+      # replay of the recorded demo, and (Linux) tests that run with no network
+      - run: python -m pytest -q
+      - name: Judge path with no key (recorded decisions replayed against live tools)
+        run: |
+          python -m nightshift setup-demo
+          python -m nightshift eval --offline
+          python -m nightshift audit --all

@@ -49,7 +49,8 @@ def test_isolated_invocation_and_parsed_action(backend):
 def test_protocol_lists_allowed_values():
     from nightshift.models import json_protocol
     from nightshift.tools import TOOLS
-    assert "post_report(kind: diagnosis|review|triage, title, body)" in json_protocol(TOOLS)
+    assert ("post_report(kind: diagnosis|review|triage, title, body, verdict: request_changes|comment|approve, "
+            "findings: [{path, line, severity: high|medium|low, body, suggestion}])") in json_protocol(TOOLS)
 
 
 @pytest.mark.parametrize("msg,fatal", [("Not logged in · Please run /login", True),

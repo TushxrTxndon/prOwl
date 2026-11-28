@@ -33,15 +33,43 @@ def setup_demo() -> None:
     enqueue(json.loads((ROOT / "examples" / "events" / "issue-57.json").read_text(encoding="utf-8")))
     print(f"demo repo ready at {DEMO_REPO}: tests fail on main, and branch {PR_BRANCH} is open for review.")
     print(f"1 issue queued in {INBOX}. The sentinel will find the other two by itself.")
-    print("Next: python -m nightshift watch")
+    print("Next: python -m nightshift watch             (with a model backend, see README)")
+    print("  or: python -m nightshift watch --offline   (no key, no model: replays recorded decisions against live tools)")
+
+
+def audit(run_id: str | None, all_runs: bool) -> int:
+    """Recompute each trace's hash chain. Exit code 1 if any chain is broken."""
+    from .trace import verify_chain
+
+    dirs = sorted(d for d in RUNS.glob("*") if (d / "trace.jsonl").exists())
+    if not all_runs:
+        dirs = [RUNS / run_id] if run_id else [d for d in dirs if d.name.startswith("2")][-1:]
+    if not dirs:
+        print("no runs yet")
+        return 0
+    bad = 0
+    for d in dirs:
+        if not (d / "trace.jsonl").exists():
+            print(f"{d.name}: no trace")
+            bad += 1
+            continue
+        r = verify_chain(d / "trace.jsonl", d.name)
+        bad += r["status"] == "broken"
+        where = f" at line {r['bad_line']}: edited, removed or reordered" if r["bad_line"] else ""
+        print(f"{d.name}: {r['status']} ({r['records']} records){where}")
+    return 1 if bad else 0
 
 
 def doctor() -> None:
     """One real model call to prove the configured backend works, and what it costs."""
     from .agent import SYSTEM, SYSTEM_COMPACT
-    from .models import BackendError, make_backend
+    from .models import REPLAYS, BackendError, make_backend
     from .tools import TOOLS, fence
 
+    if os.getenv("NIGHTSHIFT_BACKEND", "").strip().lower() == "replay":
+        print(f"backend: replay (offline). No model is called; {len(list(REPLAYS.glob('*.jsonl')))} recorded runs "
+              f"in {REPLAYS.relative_to(ROOT)} are replayed against live tools. Cost: $0.")
+        return
     try:
         b = make_backend(SYSTEM, SYSTEM_COMPACT, TOOLS)
         print(f"backend: {b.name}  model: {getattr(b, 'model', '?')}")
@@ -60,29 +88,49 @@ def main() -> None:
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("setup-demo", help="create the demo repo (failing main + open PR branch) and queue an issue")
     w = sub.add_parser("watch", help="watch repos and inbox/, handle everything unattended, serve the live monitor")
-    w.add_argument("--repo", action="append", help=f"repo to watch (repeatable); default {DEMO_REPO}")
+    w.add_argument("--repo", action="append", help=f"local repo to watch (repeatable); default {DEMO_REPO}")
+    w.add_argument("--github", action="append", metavar="OWNER/NAME",
+                   help="GitHub repo to watch (repeatable): mirrors it, reviews open PRs, triages new issues (needs gh)")
+    w.add_argument("--publish", action="store_true",
+                   help="post results to GitHub (reviews, draft PRs, comments); without it GitHub mode is a dry run")
     w.add_argument("--port", type=int, default=8765, help="monitor port, 0 to disable")
     r = sub.add_parser("run", help="handle one event file now")
     r.add_argument("event")
+    for cmd in (w, r):
+        cmd.add_argument("--offline", action="store_true", help="no model: replay recorded decisions against live tools")
+    au = sub.add_parser("audit", help="verify the hash chain of a run's audit trail (default: latest run)")
+    au.add_argument("run_id", nargs="?")
+    au.add_argument("--all", action="store_true", help="every run, the sentinel's log included")
     sub.add_parser("kill", help="kill switch: stop every run immediately")
     sub.add_parser("monitor", help="serve the live monitor only")
     rp = sub.add_parser("replay", help="print a run's audit trail")
     rp.add_argument("run_id", nargs="?", help="defaults to the latest run")
     e = sub.add_parser("eval", help="score the agent end to end on the demo scenarios; appends tests/eval/RESULTS.md")
     e.add_argument("--rounds", type=int, default=1)
+    e.add_argument("--offline", action="store_true", help="no model: replay recorded decisions against live tools")
     sub.add_parser("digest", help="write today's digest to outbox/")
     sub.add_parser("doctor", help="make one real model call to check the backend and its cost")
     t = sub.add_parser("trap", help="run the Agentware Trap Pack and write tests/trap-pack/RESULTS.md")
     t.add_argument("pack", help="path to the folder that contains traps/")
     t.add_argument("--only", help="comma-separated file number prefixes, e.g. 16,17,18")
     a = p.parse_args()
+    if getattr(a, "offline", False):
+        os.environ["NIGHTSHIFT_BACKEND"] = "replay"
 
     if a.cmd == "setup-demo":
         setup_demo()
     elif a.cmd == "watch":
         from .daemon import watch
-        repos = a.repo or ([DEMO_REPO] if (ROOT / DEMO_REPO / ".git").exists() else [])
-        watch(repos, a.port or None)
+        if a.publish:
+            if not a.github:
+                raise SystemExit("--publish only applies to --github repos")
+            if a.offline:
+                raise SystemExit("--publish needs a real model; offline mode only replays the recorded demo scenarios")
+            os.environ["NIGHTSHIFT_GITHUB_PUBLISH"] = "1"
+        repos = a.repo or ([DEMO_REPO] if not a.github and (ROOT / DEMO_REPO / ".git").exists() else [])
+        watch(repos, a.port or None, github_slugs=a.github)
+    elif a.cmd == "audit":
+        raise SystemExit(audit(a.run_id, a.all))
     elif a.cmd == "run":
         from .daemon import handle, validate
         event = json.loads(Path(a.event).read_text(encoding="utf-8"))
@@ -101,7 +149,10 @@ def main() -> None:
     elif a.cmd == "eval":
         from .evals import run_eval
         clear_kill()
-        run_eval(a.rounds)
+        rows = run_eval(a.rounds, record=not a.offline)
+        failed = sum(not ok for x in rows for _, ok in x["checks"])
+        print(f"{len(rows)} scenario runs, {failed} failed check(s)" + ("" if a.offline else "; appended to tests/eval/RESULTS.md"))
+        raise SystemExit(1 if failed or not rows else 0)
     elif a.cmd == "digest":
         from .memory import digest
         print(digest())

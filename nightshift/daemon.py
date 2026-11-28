@@ -5,7 +5,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import agent, memory
+from . import agent, github, memory
 from .sentinel import Sentinel, verify_branch
 from .tools import OUTBOX
 from .trace import HOME, ROOT, Trace, clear_kill, kill, killed
@@ -42,8 +42,10 @@ def handle(event: dict, backend=None, retry: bool = True) -> dict:
     entry = {"title": event.get("title"), "type": event["type"], "signature": event.get("signature"),
              "run_id": res["run_id"], "outcome": res["outcome"], "cost": res["cost_usd"]}
     if res.get("branch"):
-        # trust but verify: re-run the suite on the committed branch in a clean checkout
-        ok, tail = verify_branch(ROOT / event["repo"], res["branch"])
+        # trust but verify: re-run the suite on the committed branch in a clean checkout.
+        # A PR fixup is held to "no new failures" against the PR's own commit, which may already fail.
+        baseline = event.get("ref") if event["type"] == "pull_request" else None
+        ok, tail = verify_branch(ROOT / event["repo"], res["branch"], baseline)
         entry.update(branch=res["branch"], verified=ok)
         t = Trace(res["run_id"])
         t.step, t.cost = res["steps"], res["cost_usd"]
@@ -59,6 +61,12 @@ def handle(event: dict, backend=None, retry: bool = True) -> dict:
             requeue(event, delay_s=60 * event.get("attempt", 1))
     else:
         memory.record(event["repo"], **entry)
+        if event.get("github"):
+            try:
+                acts = github.publish(event, {**res, **entry})
+                entry["github"] = [a.get("status") for a in acts]
+            except Exception as e:  # posting results must never take the watcher down
+                Trace(res["run_id"]).log("github_publish", what="publish", status=f"failed: {type(e).__name__}: {e}"[:300])
     memory.digest()
     return {**res, **entry}
 
@@ -79,7 +87,7 @@ def due_inbox_events() -> list[tuple[Path, dict]]:
     return out
 
 
-def watch(repos: list[str], port: int | None, poll_s: float = 5.0) -> None:
+def watch(repos: list[str], port: int | None, poll_s: float = 5.0, github_slugs: list[str] | None = None) -> None:
     from .dashboard import serve
 
     clear_kill()  # starting the watcher is an explicit human decision to resume
@@ -88,8 +96,13 @@ def watch(repos: list[str], port: int | None, poll_s: float = 5.0) -> None:
     INBOX.mkdir(exist_ok=True)
     done = INBOX / "done"
     done.mkdir(exist_ok=True)
+    hub = github.GitHubWatcher(github_slugs) if github_slugs else None
+    repos = repos + (hub.repos if hub else [])
     sentinel = Sentinel(repos) if repos else None
     print(f"watching {', '.join(repos) or 'no repos'} + inbox/ (Ctrl+C or the KILL button stops everything)", flush=True)
+    if hub:
+        print("GitHub: " + ("PUBLISHING results (reviews, draft PRs, issue comments)" if github.publishing()
+                            else "dry run, results are written to outbox/<run>/github.md only (add --publish to post)"), flush=True)
     try:
         def beat():  # lets the monitor show whether the watcher is on duty, even during a long run
             while not killed():
@@ -98,6 +111,8 @@ def watch(repos: list[str], port: int | None, poll_s: float = 5.0) -> None:
 
         threading.Thread(target=beat, daemon=True).start()
         while not killed():
+            for event in hub.poll() if hub else []:  # first, so PR branches are mirrored before the sentinel looks
+                enqueue(event)
             for event in sentinel.poll() if sentinel else []:
                 enqueue(event)
             for path, event in due_inbox_events():

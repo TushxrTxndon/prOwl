@@ -238,7 +238,8 @@ const OUTCOME = { fix_proposed: "Fix proposed", "report:review": "Review posted"
   "report:diagnosis": "Diagnosis posted", escalated: "Needs you", killed: "Stopped", backend_error: "Model unavailable", running: "Working" };
 const lampFor = s => s === "running" ? "live" : s === "escalated" ? "warn" : (s === "killed" || s === "backend_error") ? "stop" : "ok";
 const DOCS = { "pull_request.md": "Pull request", "fix.patch": "The fix", "review.md": "Review", "triage.md": "Triage",
-  "diagnosis.md": "Diagnosis", "escalation.md": "Note to a human", "verification_failed.md": "Verification failed" };
+  "diagnosis.md": "Diagnosis", "escalation.md": "Note to a human", "verification_failed.md": "Verification failed",
+  "fixup.md": "Cosmetic fixup (its own branch, never the author's)", "fixup.patch": "The fixup", "github.md": "GitHub" };
 
 /* ---------- the line ---------- */
 const H = 44;
@@ -250,7 +251,7 @@ const ST = {
   tools:  { x: 600, y: 106, w: 130, name: "Tools", about: "Read, search, edit, run the tests. There is no shell and no network tool to misuse." },
   guard:  { x: 780, y: 106, w: 120, name: "Guard", about: "Code that checks every action: no editing tests, no secrets out, no fix without passing tests, never main." },
   fix:    { x: 935, y: 14,  w: 132, name: "Fix branch", about: "Committed to a nightshift/ branch only after the tests pass on that exact code. Your checkout is untouched." },
-  report: { x: 935, y: 106, w: 132, name: "Report", about: "A CI diagnosis, a pull-request review or an issue triage, posted to the outbox." },
+  report: { x: 935, y: 106, w: 132, name: "Report", about: "A CI diagnosis, a pull-request review with line comments, or an issue triage, posted to the outbox (and to GitHub in GitHub mode)." },
   human:  { x: 935, y: 198, w: 132, name: "Needs you", about: "When it cannot be sure, or a budget runs out, it stops and writes down what it found." },
   verify: { x: 1095, y: 14, w: 125, name: "Re-test", about: "The fix branch is tested again in a clean checkout. If that fails, it is marked do-not-merge." },
 };
@@ -427,7 +428,8 @@ function actionText(c) {
     case "edit_file": return `Edited ${i.path}`;
     case "run_tests": return "Ran the tests";
     case "propose_fix": return `Proposed a fix: ${i.title}`;
-    case "post_report": return `Posted a ${i.kind}: ${i.title}`;
+    case "push_fixup": return `Pushed a cosmetic fixup: ${i.title}`;
+    case "post_report": return `Posted a ${i.kind}: ${i.title}` + (i.findings && i.findings.length ? ` (${i.findings.length} line comment${i.findings.length > 1 ? "s" : ""})` : "");
     case "escalate": return `Handed to a human: ${i.reason}`;
     default: return c.tool;
   }
@@ -527,12 +529,20 @@ function resultHtml() {
     html += `<div class="verify"><span class="lamp ${s.verified ? "ok" : "stop"}" aria-hidden="true"></span>${s.verified
       ? "The fix branch passed the tests again in a clean checkout." : "The fix branch failed in a clean checkout. Do not merge it."}</div>`;
   // the pull request already contains the diff, so the raw patch is only shown on its own
-  const names = Object.keys(files).filter(n => !(n === "fix.patch" && files["pull_request.md"]));
+  const names = Object.keys(files).filter(n => !(n === "fix.patch" && files["pull_request.md"]) && !(n === "fixup.patch" && files["fixup.md"]));
   for (const name of names) {
     const body = name.endsWith(".patch") ? `<pre class="diff">${diffHtml(files[name])}</pre>` : `<div class="md">${md(files[name])}</div>`;
     html += `<article class="doc"><h3>${esc(DOCS[name] || name)}</h3>${body}</article>`;
   }
   return html || `<p class="empty">${s.state === "running" ? "No result yet. It appears here when the run posts it." : "This run left no result in the outbox."}</p>`;
+}
+
+function chainHtml(c, id) {
+  if (!c) return "";
+  const text = c.status === "intact" ? `Hash chain intact: all ${c.records} records are unaltered and in order.`
+    : c.status === "broken" ? `Hash chain broken at record ${c.bad_line}: a line was edited, removed or reordered.`
+    : c.status === "unchained" ? "This trail was written before hash-chaining, so it cannot be checked." : "";
+  return text ? `<p class="note ${c.status === "intact" ? "good" : c.status === "broken" ? "bad" : ""}">${esc(text)} Check it yourself: <code>python -m nightshift audit ${esc(id)}</code></p>` : "";
 }
 
 function renderRun() {
@@ -552,7 +562,7 @@ function renderRun() {
   const panel = $("panel");
   if (tab === "steps") panel.innerHTML = `<label class="filter"><input type="checkbox" id="only"${onlyProblems ? " checked" : ""}> Show only blocks, errors and stops</label>` + stepsHtml(detail.records);
   else if (tab === "result") panel.innerHTML = resultHtml();
-  else panel.innerHTML = `<p class="note">Every line the agent logged, in order. In a terminal: <code>python -m nightshift replay ${esc(s.id)}</code></p><pre>${esc(detail.records.map(r => JSON.stringify(r)).join("\n"))}</pre>`;
+  else panel.innerHTML = `<p class="note">Every line the agent logged, in order. In a terminal: <code>python -m nightshift replay ${esc(s.id)}</code></p>${chainHtml(detail.chain, s.id)}<pre>${esc(detail.records.map(r => JSON.stringify(r)).join("\n"))}</pre>`;
 }
 
 /* ---------- data ---------- */

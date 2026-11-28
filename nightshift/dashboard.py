@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .tools import OUTBOX
-from .trace import ROOT, RUNS, STOP_FILE, kill, killed
+from .trace import ROOT, RUNS, STOP_FILE, kill, killed, verify_chain
 
 PAGE = Path(__file__).parent / "static" / "monitor.html"
 HEARTBEAT = RUNS / "watcher.json"
@@ -80,9 +80,12 @@ def state() -> dict:
 def run_detail(run_id: str) -> dict:
     recs = _read(run_id)
     box = OUTBOX / run_id
+    # .json files are the machine-readable twins of the .md ones (for the GitHub adapter); people read the .md
     files = {f.name: f.read_text(encoding="utf-8", errors="replace")[:100_000]
-             for f in sorted(box.glob("*")) if f.is_file()} if box.exists() else {}
-    return {"summary": summarize(run_id, recs), "records": recs, "outbox": files}
+             for f in sorted(box.glob("*")) if f.is_file() and f.suffix != ".json"} if box.exists() else {}
+    path = RUNS / run_id / "trace.jsonl"
+    chain = verify_chain(path, run_id) if path.exists() else None
+    return {"summary": summarize(run_id, recs), "records": recs, "outbox": files, "chain": chain}
 
 
 def hand_over_issue(data: dict) -> dict:
