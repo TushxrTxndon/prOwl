@@ -43,7 +43,7 @@ Every item below is enforced in code. `tests/test_guardrails.py`, `tests/test_e2
 - **during a test run**: the whole test process tree is killed (Win32 Job Object with `taskkill` fallback on Windows; process group `SIGKILL` on POSIX), and in Docker the container is killed by name;
 - **during the independent re-test**: it is stopped and recorded as not run, never as a failed fix.
 
-Measured with `python -m prowl killbench` (5 rounds each, Windows 11): stop pressed while waiting on a 30 s model call: median 73 ms until the run has returned; while the test suite runs: 33 ms; in Docker: 0.5 s until the container is gone. Details in [tests/kill/RESULTS.md](tests/kill/RESULTS.md).
+Measured with `python -m prowl killbench` (5 rounds each, Windows 11): stop pressed while waiting on a 30 s model call: median 73 ms until the run has returned; while the test suite runs: 33 ms; in Docker: 0.5 s until the container is gone. Details in [tests/kill/RESULTS.md](tests/kill/RESULTS.md). That measures how fast a stop is; `python -m prowl demo-kill` proves what it leaves behind: it presses the monitor's Stop button during a real commit and writes a receipt with 0 commits, 0 branches and 0 GitHub writes, a publish refused as stale after resume, and an intact signed audit ([docs/kill-receipt.json](docs/kill-receipt.json)).
 
 The `killed` trace record includes `stopped_after_ms`, the time from the button press to the run stopping. When `watch` is running with the live monitor, pressing **Stop everything** pauses the watcher while keeping the monitor online; clicking **Resume watching** (`POST /api/resume`) clears `runs/STOP` and advances the kill epoch cleanly.
 
