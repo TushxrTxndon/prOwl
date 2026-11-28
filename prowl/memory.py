@@ -79,5 +79,18 @@ def digest(day: str | None = None) -> str:
     md = (f"# prOwl digest {day[:4]}-{day[4:6]}-{day[6:]}\n\n{len(rows)} runs, ${total:.2f} spent, "
           f"{attention} need a human.\n\n| Time | Event | Outcome | Guard blocks | Cost | Trace |\n"
           "| --- | --- | --- | --- | --- | --- |\n" + "\n".join(rows) + "\n")
+    flaky = []  # caught by the sentinel's re-run: no agent run, no model call, nothing changed
+    st = RUNS / "_sentinel" / "trace.jsonl"
+    if st.exists():
+        for line in st.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get("kind") == "flaky_detected" and r.get("t", "").replace("-", "")[:8] == day:
+                flaky.append(f"- `{r.get('signature')}` at {r.get('commit')}: failed, then passed on a re-run. "
+                             "Nothing was changed; a human should look at the test")
+    if flaky:
+        md += "\n## Flaky tests\n\n" + "\n".join(flaky) + "\n"
     _atomic_write(OUTBOX / f"digest-{day}.md", md)
     return md

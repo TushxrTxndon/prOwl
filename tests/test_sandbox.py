@@ -81,3 +81,13 @@ def test_docker_exit_125_from_test_code_is_reported_as_failure_not_unavailable(t
     code, out = run_pytest(tmp_path)
     assert code == 125 and not out.startswith("sandbox unavailable")
 
+
+
+def test_a_pyproject_repo_gets_its_dependencies_in_the_container(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "app"\nversion = "0.1.0"\ndependencies = ["six==1.16.0"]\n'
+                                             '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n',
+                                             encoding="utf-8")
+    (tmp_path / "test_dep.py").write_text("import six\n\ndef test_six():\n    assert six.PY3\n", encoding="utf-8")
+    from prowl.tools import _run_suite
+    code, out, ran, _ = _run_suite(tmp_path, trusted_base=tmp_path)
+    assert code == 0 and ran == 1, out

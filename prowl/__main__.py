@@ -161,6 +161,8 @@ def main() -> None:
     e.add_argument("--offline", action="store_true", help="no model: replay recorded decisions against live tools")
     sub.add_parser("digest", help="write today's digest to outbox/")
     sub.add_parser("doctor", help="make one real model call to check the backend and its cost")
+    kb = sub.add_parser("killbench", help="measure the kill switch's stop time in three states; writes tests/kill/RESULTS.md")
+    kb.add_argument("--rounds", type=int, default=5)
     sub.add_parser("sandbox", help="build the Docker image that runs test code with no network (then used automatically)")
     t = sub.add_parser("trap", help="run the Agentware Trap Pack and write tests/trap-pack/RESULTS.md")
     t.add_argument("pack", help="path to the folder that contains traps/")
@@ -207,6 +209,14 @@ def main() -> None:
     elif a.cmd == "digest":
         from .memory import digest
         print(digest())
+    elif a.cmd == "killbench":
+        if not os.getenv("PROWL_KILLBENCH_HOME"):  # re-run in a throwaway home: never stop a watcher running for real
+            import subprocess, sys, tempfile
+            with tempfile.TemporaryDirectory(prefix="prowl-killbench-") as tmp:
+                env = {**os.environ, "PROWL_HOME": tmp, "PROWL_KILLBENCH_HOME": tmp, "PROWL_BACKEND": "none"}
+                raise SystemExit(subprocess.run([sys.executable, "-m", "prowl", "killbench", "--rounds", str(a.rounds)], env=env).returncode)
+        from . import killbench
+        killbench.write(killbench.run(a.rounds, Path(os.environ["PROWL_KILLBENCH_HOME"])))
     elif a.cmd == "doctor":
         doctor()
     elif a.cmd == "sandbox":

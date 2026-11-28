@@ -372,3 +372,45 @@ def test_memory_digest_and_cli_audit_strict_and_empty_replay(tmp_path, monkeypat
     monkeypatch.setattr(cli, "RUNS", empty_runs)
     with pytest.raises(SystemExit, match="no runs yet"):
         cli.run_replay(None)
+
+
+def test_a_flaky_test_is_caught_by_the_rerun_and_never_fixed(tmp_path):
+    from prowl import memory
+    repo = tmp_path / "flaky"
+    (repo / "tests").mkdir(parents=True)
+    marker = tmp_path / "ran-once"  # outside the checkout: the first run fails, the re-run passes
+    (repo / "tests" / "test_flaky.py").write_text(
+        f"import pathlib\nM = pathlib.Path({str(marker)!r})\n\ndef test_sometimes():\n"
+        "    if not M.exists():\n        M.write_text('1')\n        assert False, 'timing-dependent'\n", encoding="utf-8")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@x.invalid", "-C", str(repo)]
+    subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "add a flaky test"], check=True)
+    assert poll(repo, tmp_path) == []  # no ci_failure event, so no agent run and no code "fix"
+    flaky = [r for r in records("_sentinel") if r["kind"] == "flaky_detected"]
+    assert flaky and "test_sometimes" in flaky[-1]["signature"]
+    assert memory.find(str(repo), flaky[-1]["signature"])["outcome"] == "flaky"
+    assert "## Flaky tests" in memory.digest()
+
+
+def test_a_spiral_of_identical_calls_is_stopped_and_escalated(repo, tmp_path):
+    # LoopLasso-style no-progress guard: the same call, with nothing edited in between, cannot repeat forever
+    ci = next(e for e in poll(repo, tmp_path) if e["type"] == "ci_failure")
+    same = {"tool": "read_file", "args": {"path": "shop/pricing.py"}}
+    res = daemon.handle(ci, ScriptedBackend([same] * 8), retry=False)
+    recs = records(res["run_id"])
+    assert res["outcome"] == "escalated"
+    assert sum(1 for r in recs if r["kind"] == "tool_call" and r["tool"] == "read_file") == 2
+    assert sum(1 for r in recs if r["kind"] == "guard_block" and "no progress" in r["reason"]) == 2
+    # re-running the tests after an edit is progress, not a spiral
+    work = [FIX[0], FIX[0], FIX[2], FIX[0], FIX[0], FIX[4]]
+    res = daemon.handle(ci, ScriptedBackend(work), retry=False)
+    assert res["outcome"] == "fix_proposed"
+
+
+def test_killbench_stops_an_in_flight_model_call_fast(tmp_path):
+    from prowl import killbench
+    trace.clear_kill()
+    ms, outcome = killbench._model_wait(tmp_path)  # the stand-in model call would take 30 s
+    trace.clear_kill()
+    assert outcome == "killed" and ms < 2000

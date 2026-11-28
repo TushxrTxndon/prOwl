@@ -249,3 +249,49 @@ def test_docker_untrusted_ignores_pr_lockfiles_and_disambiguates_exit_125(tmp_pa
 
 
 
+
+
+def test_a_docker_miss_is_rechecked_not_cached_forever(monkeypatch):
+    # Docker Desktop answered "no such image" once while settling; a cached miss ran the whole watch on the host
+    import prowl.tools as t
+    import subprocess
+    answers = iter(["", "c2df7af7a8a7"])  # `docker image ls -q` finds nothing, then the image
+    monkeypatch.setattr(t.shutil, "which", lambda name: "docker")
+    monkeypatch.setattr(t.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=next(answers)))
+    clock = iter([100.0, 110.0, 140.0, 999.0])
+    monkeypatch.setattr(t.time, "monotonic", lambda: next(clock))
+    t.docker_ready.cache_clear()
+    try:
+        assert t.docker_ready() is False   # t=100: miss
+        assert t.docker_ready() is False   # t=110: within 30 s, not re-asked
+        assert t.docker_ready() is True    # t=140: re-checked, image is there
+        assert t.docker_ready() is True    # a hit is kept
+    finally:
+        t.docker_ready.cache_clear()
+
+
+def test_pyproject_dependencies_and_npm_manifest_reach_the_image(tmp_path):
+    from prowl.tools import _lockfile_spec
+    py = tmp_path / "py"
+    py.mkdir()
+    (py / "pyproject.toml").write_text('[project]\nname = "app"\ndependencies = ["six==1.16.0"]\n'
+                                       '[project.optional-dependencies]\ntest = ["attrs"]\n', encoding="utf-8")
+    tag, files = _lockfile_spec(py)  # the deps are installed directly: `pip install .` needed source the build lacks
+    assert tag.startswith("prowl-env:") and files["requirements-pyproject.txt"] == b"six==1.16.0\nattrs\n"
+    js = tmp_path / "js"
+    js.mkdir()
+    (js / "package.json").write_text('{"name": "n"}', encoding="utf-8")
+    (js / "package-lock.json").write_text('{"lockfileVersion": 3}', encoding="utf-8")
+    _, files = _lockfile_spec(js)  # npm ci refuses to run without package.json
+    assert {"package.json", "package-lock.json"} <= set(files)
+
+
+def test_a_test_image_that_cannot_be_built_is_not_a_test_result(tmp_path, monkeypatch):
+    # before: a failed build fell back to the bare image, the tests died on imports, and that looked like a real CI failure
+    import prowl.tools as t
+    from prowl.sentinel import not_a_result
+    def boom(*a, **k):
+        raise t.ImageUnavailable("sandbox unavailable: could not build the test image prowl-env:x")
+    monkeypatch.setattr(t, "_test_command", boom)
+    code, out, ran, failed = t._run_suite(tmp_path, trusted_base=tmp_path)
+    assert code is None and out.startswith("sandbox unavailable") and not_a_result(code, out)

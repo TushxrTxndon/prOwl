@@ -115,11 +115,12 @@ Every call passes `guard.check_github_call`, an allowlist of exactly these four 
 ## Autonomy
 
 - **It finds its own work.** The sentinel polls git, runs the tests on each new commit itself, and turns failures and new branches into events. Nobody writes event files.
+- **Flaky tests are not "fixed".** When tests fail on `main`, the sentinel re-runs them once on the same commit first. If they pass, the failure is recorded as flaky (monitor feed, morning digest) and nothing is changed: no agent run, no model call, no code edit.
 - **No duplicate work.** Each failure is fingerprinted by the tests that fail (or a hash of key failure lines when unparsed). If a fix for the same fingerprint is already open, the sentinel skips it.
 - **Trust but verify.** Every fix branch is re-tested in a clean checkout after it is committed. If it fails, a "do not merge" note is written.
 - **Survives provider outages & crashes.** Transient errors (503, 429, timeouts) are retried with backoff, then the event is requeued with a delay (3 attempts, then escalation). A broken key or an empty balance stops the watcher without losing or using up any events, and in-flight events claimed in `inbox/in_progress/` recover automatically on restart.
 - **Memory.** Recent outcomes on the repo are given to the agent as context, and written to `runs/knowledge.json`.
-- **Always ends.** Each run ends in a fix, a report or an escalation. Step and cost budgets are enforced in code.
+- **Always ends.** Each run ends in a fix, a report or an escalation. Step and cost budgets are enforced in code, and so is a no-progress guard: the same tool call a third time with nothing edited in between is refused, and a second refusal ends the run and hands it to a human.
 
 ## Commands
 
@@ -127,6 +128,7 @@ Every call passes `guard.check_github_call`, an allowlist of exactly these four 
 | --- | --- |
 | `watch [--repo R]... [--github O/N]... [--pr-only] [--publish] [--offline]` | Sentinel + inbox + agent + verification, unattended, with the live monitor. `--github` adds GitHub mode |
 | `doctor` | One real model call: backend, model, cost |
+| `killbench [--rounds N]` | Measures the kill switch: time from pressing stop until the work has really stopped, while waiting on a model call, running tests, and in Docker until the container is gone. Writes [tests/kill/RESULTS.md](tests/kill/RESULTS.md) |
 | `sandbox` | Builds the Docker image for test runs: no network, read-only code, no secrets, non-root. Used automatically once built (`PROWL_SANDBOX=host` turns it off; `PROWL_SANDBOX_STRICT=1` forbids host fallback; without Docker, Linux uses `bwrap` or a no-network namespace) |
 | `eval [--rounds N] [--offline]` | Rebuilds the demo, runs all three scenarios end to end and scores each with 14 concrete checks. Live rounds are appended to `tests/eval/RESULTS.md`. Exits 1 if any check fails |
 | `audit [run_id or path] [--all] [--strict]` | Recomputes the hash chain and HMAC-SHA256 signatures of an audit trail (a run, or any `trace.jsonl` such as the evidence in `tests/eval/traces/`) and names the first tampered line. On a trace signed on another machine (like the committed evidence) it checks the chain and reports the signatures as `unverified`, since they need that machine's key. `--strict` requires verified signatures |
@@ -155,7 +157,7 @@ Every call passes `guard.check_github_call`, an allowlist of exactly these four 
   - **Stop everything / Resume watching:** clicking **Stop everything** pauses the watcher cleanly while keeping the monitor live so you can inspect traces and click **Resume watching**.
   - Protected locally by strict `Host` validation, same-origin checks, `RUN_ID` containment, and per-session `X-Prowl-Token` CSRF tokens.
   - Runs can be linked directly: `#run=<id>&tab=result`.
-- **Kill switch**: `prowl kill`, the monitor's **Stop everything** button, or Ctrl+C. It advances a monotonic kill epoch, aborts the model call in flight (~10 ms), kills the test process tree, and logs every pending tool call as cancelled instead of running it. GitHub CLI requests and pushes are cancelled locally while in flight. GitHub may have accepted a write before cancellation. The trace records how many milliseconds the stop took.
+- **Kill switch**: `prowl kill`, the monitor's **Stop everything** button, or Ctrl+C. It advances a monotonic kill epoch, aborts the model call in flight (~10 ms), kills the test process tree, and logs every pending tool call as cancelled instead of running it. GitHub CLI requests and pushes are cancelled locally while in flight. GitHub may have accepted a write before cancellation. The trace records how many milliseconds the stop took. Measured (`killbench`, 5 rounds each): a 30 s model call stops in a median **73 ms**, a running test suite in **33 ms**, and a Docker test container is gone in **0.5 s** ([results](tests/kill/RESULTS.md)).
 - **Audit trail** in `runs/<run>/trace.jsonl` records actions and outcomes. The HMAC-SHA256 signature protects each record, and the hash chain detects edits, reordering, and missing records in the middle. `audit --strict` checks the chain and signatures. `replay` prints the trace.
 
 ## Cost

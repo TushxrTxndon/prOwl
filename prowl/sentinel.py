@@ -149,6 +149,12 @@ class Sentinel:
                 self.trace.log("base_untested", repo=rel, reason=out[:300])  # once, not every poll
             self.last_untested = out
             return []
+        code2 = code
+        if code != 0:
+            # a failure is real only if it repeats on the same commit: a flaky test must not get a code "fix"
+            code2, out2 = test_at(repo, head, require_docker=bool(mirror), trusted_ref=head if mirror else None)
+            if not_a_result(code2, out2):  # stopped, or the sandbox went down mid re-run: check this commit later
+                return []
         st["tested"] = head
         self._save()
         if code == 5 and re.search(r"no tests ran", out, re.I):
@@ -159,6 +165,11 @@ class Sentinel:
         if code == 0:
             return []
         sig = signature(out)
+        if code2 == 0:
+            self.trace.log("flaky_detected", repo=rel, commit=subject, signature=sig)
+            memory.record(rel, title=f"Flaky: {sig} failed, then passed on a re-run of {subject[:60]}", type="ci_failure",
+                          signature=sig, run_id=f"sentinel-{head[:10]}", outcome="flaky", cost=0.0)
+            return []
         prev = memory.find(rel, sig)
         if prev and prev.get("outcome") == "fix_proposed" and branch_open(repo, prev.get("branch"), base):
             self.trace.log("duplicate_skipped", repo=rel, signature=sig, open_fix=prev["branch"])
@@ -166,7 +177,8 @@ class Sentinel:
         self.trace.log("ci_failure_detected", repo=rel, signature=sig)
         event = {"type": "ci_failure", "repo": rel, "ref": head, "signature": sig, "source": f"sentinel:{head[:10]}",
                  "title": f"Tests fail on {base} at {subject[:60]}",
-                 "body": f"Commit {subject}\nCommand: python -m pytest -q\nExit code: {code}\n\n{out[-8000:]}"}
+                 "body": f"Commit {subject}\nCommand: python -m pytest -q\nExit code: {code} (it failed again on a re-run, "
+                         f"so it is not a flaky test)\n\n{out[-8000:]}"}
         return [github.annotate(rel, None, event)]
 
     def _check_branches(self, rel: str, repo: Path, st: dict) -> list[dict]:

@@ -448,6 +448,7 @@ function feedText(r) {
     case "base_tested": return `Ran the tests at ${r.commit}: ${r.exit_code === 0 ? "passing" : "failing"}`;
     case "base_untested": return `Skipped ${r.repo || "repo"} check: ${r.reason || "untested"}`;
     case "ci_failure_detected": return "Tests fail, so a CI-failure run was queued";
+    case "flaky_detected": return `Flaky: ${r.signature} failed, then passed on a re-run of ${r.commit}. Not a code bug, so nothing was changed`;
     case "branch_detected": return `New branch ${r.branch}, so a review was queued`;
     case "duplicate_skipped": return `Same failure already has a fix open (${r.open_fix}), skipped`;
     case "github_synced": return `Synced GitHub ${r.slug || ""}: ${(r.open_prs || []).length} PR(s), ${r.new_issues || 0} new issue(s)`;

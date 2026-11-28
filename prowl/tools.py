@@ -336,14 +336,33 @@ PYTEST = ["-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider"]
 NETNS = ["unshare", "--user", "--map-root-user", "--net"]
 
 
-@functools.lru_cache(maxsize=1)
+_DOCKER: dict = {}
+
+
+def image_present(tag: str) -> bool:
+    # `docker image ls -q`, not `docker image inspect`: on Docker Desktop 29 inspect intermittently says "No such
+    # image" for a tagged image that `ls` lists and `run` starts, which silently dropped prOwl to the host sandbox
+    r = subprocess.run(["docker", "image", "ls", "-q", tag], capture_output=True, text=True, timeout=20)
+    return r.returncode == 0 and bool(r.stdout.strip())
+
+
 def docker_ready() -> bool:
-    if not shutil.which("docker"):
-        return False
-    try:
-        return subprocess.run(["docker", "image", "inspect", SANDBOX_IMAGE], capture_output=True, timeout=20).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    """True once the sandbox image is seen. A miss is re-checked after 30 s: Docker Desktop can briefly answer
+    "no such image" while it settles, and a cached miss would run every test on the host for the whole watch."""
+    now = time.monotonic()
+    if _DOCKER.get("ok") or now - _DOCKER.get("at", float("-inf")) < 30:
+        return bool(_DOCKER.get("ok"))
+    ok = False
+    if shutil.which("docker"):
+        try:
+            ok = image_present(SANDBOX_IMAGE)
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+    _DOCKER.update(ok=ok, at=now)
+    return ok
+
+
+docker_ready.cache_clear = _DOCKER.clear  # same reset hook the lru_cache version had
 
 
 @functools.lru_cache(maxsize=1)
@@ -405,10 +424,18 @@ def _lockfile_spec(trusted_base: Path | None) -> tuple[str, dict[str, bytes]]:
         try:
             data = tomllib.loads(pp.read_text(encoding="utf-8", errors="replace"))
             proj = data.get("project") or {}
-            if proj.get("dependencies") or proj.get("optional-dependencies"):
-                files["pyproject.toml"] = pp.read_bytes()
+            deps = [str(d) for d in proj.get("dependencies") or []]
+            deps += [str(d) for group in (proj.get("optional-dependencies") or {}).values() for d in group]
+            if deps:
+                # install the declared dependencies, not the project: `pip install .` needs the source tree (and the
+                # build backend's files), which the image build does not have
+                files["requirements-pyproject.txt"] = ("\n".join(deps) + "\n").encode("utf-8")
         except (ValueError, OSError):
             pass
+    if (trusted_base / "package-lock.json").is_file():
+        pj = trusted_base / "package.json"  # npm ci refuses to run without it
+        if pj.is_file() and not pj.is_symlink():
+            files["package.json"] = pj.read_bytes()
     for name in ("package-lock.json", "go.mod"):
         f = trusted_base / name
         if f.is_file() and not f.is_symlink():
@@ -425,20 +452,29 @@ def _lockfile_spec(trusted_base: Path | None) -> tuple[str, dict[str, bytes]]:
     return f"prowl-env:{h.hexdigest()[:12]}", files
 
 
+class ImageUnavailable(Exception):
+    """The dependency image could not be built (or the build was stopped): the tests cannot run as the repo needs."""
+
+
+_IMAGE_FAILED: dict[str, str] = {}
+
+
 def _ensure_image(trusted_base: Path | None, run_epoch: int | None = None) -> tuple[str, str]:
     tag, files = _lockfile_spec(trusted_base)
-    has_py = "pyproject.toml" in files or any(k.startswith("requirements") for k in files)
+    has_py = any(k.startswith("requirements") for k in files)
     runner = "node" if ("package-lock.json" in files and not has_py) else ("go" if ("go.mod" in files and not has_py) else "pytest")
     if tag == SANDBOX_IMAGE:
         return SANDBOX_IMAGE, "pytest"
     try:
-        inspect = subprocess.run(["docker", "image", "inspect", tag], capture_output=True, timeout=20)
+        present = image_present(tag)
     except (OSError, subprocess.SubprocessError):
         return SANDBOX_IMAGE, "pytest"
-    if inspect.returncode == 0:
+    if present:
         return tag, runner
     if os.getenv("PROWL_DOCKER_AUTOBUILD", "1") == "0":
         return SANDBOX_IMAGE, "pytest"
+    if tag in _IMAGE_FAILED:  # deterministic: rebuilding on every poll would only burn minutes
+        raise ImageUnavailable(_IMAGE_FAILED[tag])
     with tempfile.TemporaryDirectory(prefix="prowl-img-") as ctx_dir:
         ctx = Path(ctx_dir)
         for name, raw in files.items():
@@ -450,10 +486,9 @@ def _ensure_image(trusted_base: Path | None, run_epoch: int | None = None) -> tu
             lines.append("RUN pip install --no-cache-dir pytest==9.2.0")
             for name in sorted(k for k in files if k.startswith("requirements")):
                 lines.append(f"RUN pip install --no-cache-dir -r /deps/{name}")
-            if "pyproject.toml" in files:
-                lines.append("RUN pip install --no-cache-dir .")
         elif runner == "node":
-            lines = ["FROM node:22-slim", "WORKDIR /deps", "COPY package-lock.json /deps/package-lock.json",
+            lines = ["FROM node:22-slim", "WORKDIR /deps", "COPY package.json /deps/package.json",
+                     "COPY package-lock.json /deps/package-lock.json",
                      "RUN npm ci --ignore-scripts"]
         else:
             lines = ["FROM golang:1.23-bookworm", "WORKDIR /deps", "ENV GOPATH=/go GOMODCACHE=/go/pkg/mod",
@@ -469,9 +504,12 @@ def _ensure_image(trusted_base: Path | None, run_epoch: int | None = None) -> tu
             deadline = time.time() + 180
             try:
                 while proc.poll() is None:
-                    if not is_live(run_epoch) or time.time() > deadline:
+                    if not is_live(run_epoch):
                         _stop(proc, None, job=job)
-                        return SANDBOX_IMAGE, "pytest"
+                        raise ImageUnavailable("cancelled by kill switch")
+                    if time.time() > deadline:
+                        _stop(proc, None, job=job)
+                        raise ImageUnavailable(f"sandbox unavailable: building the test image {tag} took over 180s")
                     time.sleep(0.01)
             except BaseException:
                 _stop(proc, None, job=job)
@@ -483,7 +521,11 @@ def _ensure_image(trusted_base: Path | None, run_epoch: int | None = None) -> tu
                     except OSError:
                         pass
             if proc.returncode != 0:
-                return SANDBOX_IMAGE, "pytest"
+                build_log.seek(0)
+                tail = build_log.read().strip()[-400:]
+                _IMAGE_FAILED[tag] = (f"sandbox unavailable: could not build the test image {tag} with the repo's "
+                                      f"dependencies, so its tests were not run: {tail}")
+                raise ImageUnavailable(_IMAGE_FAILED[tag])
     return tag, runner
 
 
@@ -560,7 +602,10 @@ def _run_suite(cwd: Path, run_epoch: int | None = None, untrusted: bool = False,
         if os.name != "nt":
             os.chmod(out_dir, 0o777)
         effective_trusted = None if (untrusted and trusted_base is None) else trusted_base
-        cmd, container = _test_command(cwd, out_dir, run_epoch=run_epoch, trusted_base=effective_trusted, home_dir=home_dir)
+        try:
+            cmd, container = _test_command(cwd, out_dir, run_epoch=run_epoch, trusted_base=effective_trusted, home_dir=home_dir)
+        except ImageUnavailable as e:
+            return None, str(e), 0, set()
         if cmd is None:
             return None, "sandbox unavailable: PROWL_SANDBOX=netns needs Linux with unprivileged user namespaces", 0, set()
         kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
@@ -1024,8 +1069,13 @@ class Workspace:
             return "error: kind must be diagnosis, review or triage"
         if not self.allow_fix and kind != "review":
             return "error: this pull request requires a review report"
-        if verdict is not None and (kind != "review" or verdict not in guard.VERDICTS):
-            return "error: verdict is only for reviews, and must be request_changes, comment or approve"
+        dropped = ""
+        if verdict is not None and kind != "review":
+            # models add a verdict to nearly every triage; refusing cost a retry call each time. Dropping it is safe:
+            # only reviews can carry one, so an issue or diagnosis can never be "approved".
+            verdict, dropped = None, " (verdict ignored: only reviews take one)"
+        if verdict is not None and verdict not in guard.VERDICTS:
+            return "error: verdict must be request_changes, comment or approve"
         try:
             items = guard.check_findings(findings)
             self._anchor(items)
@@ -1071,7 +1121,7 @@ class Workspace:
         extra = f" with {anchored} line comment(s)" if items else ""
         if n - anchored:
             extra += f"; {n - anchored} finding(s) are not on lines this change touched, so they stay in the body"
-        return f"{kind} report posted{extra}{note}"
+        return f"{kind} report posted{extra}{dropped}{note}"
 
     def _baseline_tests(self) -> tuple[int | None, set[str]]:
         """The PR's own test result, on its untouched code (run once, in a copy, only when needed)."""

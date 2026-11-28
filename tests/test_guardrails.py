@@ -1,4 +1,5 @@
 """Guardrail tests: no API key needed. These prove the policy is enforced in code, not in the prompt."""
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -186,7 +187,11 @@ def test_review_findings_are_anchored_and_scrubbed(ws):
                          findings=[{"path": "shop/pricing.py", "line": 2, "severity": "low", "body": "nit"}])
     assert "1 line comment" in out  # no PR diff to check against: any real line anchors
     assert ws.post_report("review", "t", "b", findings=[{"path": "shop/pricing.py", "line": 999, "severity": "low", "body": "x"}]).startswith("error:")
-    assert ws.post_report("triage", "t", "b", verdict="approve").startswith("error:")
+    # a triage never carries a verdict: a stray one is dropped (not refused, which cost a retry call in nearly every
+    # live triage), so an issue can never be "approved"
+    assert "verdict ignored" in ws.post_report("triage", "t", "b", verdict="approve")
+    assert json.loads((ws.outbox / "triage.json").read_text(encoding="utf-8"))["verdict"] is None
+    assert ws.post_report("review", "t", "b", verdict="merge_it").startswith("error:")
     with pytest.raises(guard.Blocked):
         ws.post_report("review", "t", "b", findings=[{"path": ".env", "line": 1, "severity": "low", "body": "x"}])
 

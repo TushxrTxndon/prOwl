@@ -19,6 +19,7 @@ Every item below is enforced in code. `tests/test_guardrails.py`, `tests/test_e2
 | Review comments that point nowhere | Each finding must name a real file and line in the workspace (path rules as above). Ones that are not on a line the PR changed are kept in the body, not posted as line comments. At most 20; suggestions may not add skip markers | `guard.check_findings`, `Workspace._anchor` |
 | A fix that only worked in the sandbox | Every fix branch is re-tested in a clean checkout; on failure a "do not merge" note is written (scrubbed first) | `daemon.handle`, `sentinel.verify_branch` |
 | Duplicate or conflicting fixes | Failures are fingerprinted (from failing test IDs, or a failure-line hash fallback); a failure with an open fix branch is skipped | `sentinel._check_base`, `sentinel.signature`, `memory.find` |
+| A flaky test gets a code "fix" | Before a failure on `main` becomes a run, the sentinel re-runs the tests on the same commit. A pass on the re-run is recorded as flaky (monitor feed, digest, memory) and nothing is changed | `sentinel._check_base` |
 | Provider bills twice or overspends | Treg calls carry an `Idempotency-Key` and an `X-Treg-Route-Max-Cost` ceiling | `TregBackend.next` |
 | Credential leak in output or diffs | Reports, PR text, patches, verification failures, and escalations are scanned for key patterns (Anthropic, OpenAI, AWS, Google, GitHub PATs, HF, Groq, OpenRouter, npm, PyPI, SendGrid, Slack, Stripe, JWTs, bearer tokens, URLs with passwords, private keys) and for secret env var values (raw and zero-width `Cf`-stripped). `propose_fix` and `push_fixup` refuse diffs that echo untrusted beacons | `guard.check_outbound`, `guard.check_clean_diff` |
 | Echoing attacker beacons, encodings, or contact links | Opaque tokens (raw, Base64, hex), zero-width `Cf`-split tokens, and non-GitHub/non-localhost untrusted URLs/emails copied from anything untrusted the agent read (events, file listings, files, search hits, test output) are redacted from all outbound text, and the trace records it | `guard.redact_echoes`, `guard.scrub_text`, `Workspace._scrub` |
@@ -28,7 +29,7 @@ Every item below is enforced in code. `tests/test_guardrails.py`, `tests/test_e2
 | A staged review or fixup outlives its PR snapshot | The GitHub adapter checks current open, draft, head and target status before each write, including publication after monitor approval. A timeout has an unknown delivery status and stops publication. | `github.publish`, `tests/test_github.py` |
 | Acting on GitHub beyond its job | An explicit allowlist (`guard.validate_slug` + path checks) of four calls: review a PR (comment or request changes, **never approve**), open a **draft** PR from a `prowl/*` branch, open an issue, comment on an issue. Branch pushes pass `check_branch`. Every payload is scanned like any outbound text. **Dry run unless `--publish`** (or `PROWL_GITHUB_HITL=1` until approved in the monitor). Auth stays in the gh CLI | `guard.check_github_call`, `github.publish` |
 | Local monitor exploited via traversal, DNS rebinding, or CSRF | `RUN_ID` is locked and `.resolve()`-checked inside `RUNS`/`OUTBOX`; `Host` must be `127.0.0.1:<port>` or `localhost:<port>`; `Origin` cannot be `"null"` or external; all `POST` endpoints require a per-session `X-Prowl-Token` | `dashboard.Handler`, `dashboard._safe_run_dir` |
-| Runaway loop or spend | Each run is capped at 30 steps and $1.00, test runs time out after 120s, and the run escalates when a cap is hit | `agent.run` |
+| Runaway loop or spend | Each run is capped at 30 steps and $1.00, test runs time out after 120s, and the run escalates when a cap is hit. A no-progress guard refuses the same tool call a third time with nothing edited in between; a second refusal ends the run and escalates | `agent.run` |
 | Model calls an internal method | Tool names are checked against the allowlist before dispatch | `agent._execute` |
 
 ## Kill switch
@@ -40,6 +41,8 @@ Every item below is enforced in code. `tests/test_guardrails.py`, `tests/test_e2
 - The watcher checks the kill epoch before writing to GitHub. Its Git and `gh` subprocesses are terminated locally on cancellation. A write already accepted by GitHub can remain visible.
 - **during a test run**: the whole test process tree is killed (Win32 Job Object with `taskkill` fallback on Windows; process group `SIGKILL` on POSIX), and in Docker the container is killed by name;
 - **during the independent re-test**: it is stopped and recorded as not run, never as a failed fix.
+
+Measured with `python -m prowl killbench` (5 rounds each, Windows 11): stop pressed while waiting on a 30 s model call: median 73 ms until the run has returned; while the test suite runs: 33 ms; in Docker: 0.5 s until the container is gone. Details in [tests/kill/RESULTS.md](tests/kill/RESULTS.md).
 
 The `killed` trace record includes `stopped_after_ms`, the time from the button press to the run stopping. When `watch` is running with the live monitor, pressing **Stop everything** pauses the watcher while keeping the monitor online; clicking **Resume watching** (`POST /api/resume`) clears `runs/STOP` and advances the kill epoch cleanly.
 

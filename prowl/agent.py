@@ -1,5 +1,6 @@
 """The agent loop: event in, exactly one outcome out (verified fix, report, or escalation)."""
 import inspect
+import json
 import os
 import re
 import shutil
@@ -104,6 +105,10 @@ def _cleanup_orphan_branches(ws: Workspace) -> None:
     ws.fixup_branch = None
 
 
+NO_PROGRESS = ("no progress: this exact call already ran twice with nothing edited in between, so it would return the "
+               "same result. Change approach, or escalate with what you found")
+
+
 def _execute(ws: Workspace, call: Call, trace: Trace) -> tuple[str, bool]:
     trace.log("tool_call", tool=call.name, input=call.input)
     names = {t["name"] for t in TOOLS}
@@ -193,6 +198,7 @@ def run(event: dict, backend=None) -> dict:
     backend.start(build_task(event, backend.compact), ws.read_event(0), run_id)
 
     stop, invalid_streak, retryable, fatal_backend, error = None, 0, False, False, None
+    seen, edits, spins = {}, 0, 0  # no-progress guard: the same call again, with nothing edited in between
     try:
         if event["type"] == "pull_request" and event.get("base") and event.get("ref"):
             # The evidence belongs to the original commits, even if the model never asks for it.
@@ -238,8 +244,20 @@ def run(event: dict, backend=None) -> dict:
                         trace.log("cancelled", tool=pending.name, input=pending.input)
                     stop = "killed"
                     break
+                key = (call.name, json.dumps(call.input, sort_keys=True, default=str), edits)
+                seen[key] = seen.get(key, 0) + 1
+                if seen[key] >= 3:
+                    spins += 1
+                    trace.log("guard_block", tool=call.name, reason=NO_PROGRESS)
+                    results.append((call, f"BLOCKED by policy: {NO_PROGRESS}", True))
+                    if spins >= 2:
+                        stop = "no progress: the agent kept repeating calls that had already run"
+                        break
+                    continue
                 out, err = _execute(ws, call, trace)
                 results.append((call, out, err))
+                if call.name == "edit_file" and not err:
+                    edits += 1
                 if call.name in TERMINAL and ws.outcome:
                     for rest in reply.calls[i + 1:]:
                         trace.log("skipped", tool=rest.name, reason="run already has its outcome")
