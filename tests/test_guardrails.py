@@ -582,6 +582,9 @@ def test_who_uses_maps_the_blast_radius_without_touching_the_workspace(ws):
     assert out.startswith("<untrusted_code_graph") and "shop/orders.py" in out and "test_pricing.py" in out
     assert ws.changed() == []  # the graph is built in its own copy: its files never become part of a fix
     assert ws.who_uses("x; rm -rf /").startswith("error:")
+    # live run: the model asked for a method as Class.method; Graphify's fuzzy lookup answered with a test
+    method = ws.who_uses("Order.total")
+    assert "Node: .total()" in method and "Node: test_order_total_and_payment()" not in method
 
 
 def test_who_uses_is_only_offered_where_graphify_is_installed(ws, monkeypatch):

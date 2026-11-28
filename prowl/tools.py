@@ -1056,7 +1056,7 @@ class Workspace:
             return "error: who_uses needs Graphify (pip install graphifyy)"
         symbol = (symbol or "").strip()
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,99}", symbol):
-            return "error: symbol must be a function, class or module name, like line_total or Order.refund"
+            return "error: symbol must be a function, class or module name, like line_total, Order or Order.total"
         if getattr(self, "_graph", None) is None:
             src = self.ws.parent / "graph-src"
             if not src.exists():
@@ -1067,13 +1067,37 @@ class Workspace:
             if code != 0 or not graph.is_file():
                 return f"error: could not build the code graph ({(out or '').strip()[-200:]})"
             self._graph = graph
-        code, out = _run_killable([*graphify_cmd(), "explain", symbol, "--graph", str(self._graph)], self._graph.parent,
-                                  timeout=60, run_epoch=self.run_epoch)
-        if code is None:
-            return out
-        text = out.strip() or f"no node named {symbol} in the code graph"
+        ids = self._graph_nodes(symbol)
+        if not ids:
+            return (f"no function, class or module named {symbol} in this run's code. Use the bare name (line_total, "
+                    f"Order) or Class.method (Order.total)")
+        texts = []
+        for node in ids[:3]:  # by exact id: Graphify's own name lookup is fuzzy
+            code, out = _run_killable([*graphify_cmd(), "explain", node, "--graph", str(self._graph)], self._graph.parent,
+                                      timeout=60, run_epoch=self.run_epoch)
+            if code is None:
+                return out
+            texts.append(out.strip())
+        text = "\n\n".join(texts) + (f"\n[{len(ids) - 3} more named {symbol}]" if len(ids) > 3 else "")
         self.seen.append(text)
         return fence("code_graph", _utf8_clip(text, self._room - 40), symbol=symbol)
+
+    def _graph_nodes(self, symbol: str) -> list[str]:
+        """Exact graph nodes for a name. Graphify's explain matches loosely: asked for Order.total, it answered with a
+        test named test_order_total_and_payment. Ids are lower-case path_class_member; labels look like .total()."""
+        try:
+            nodes = json.loads(self._graph.read_text(encoding="utf-8")).get("nodes", [])
+        except (OSError, ValueError):
+            return []
+        parts = symbol.lower().split(".")
+        hits = []
+        for n in nodes:
+            nid, label = str(n.get("id", "")), str(n.get("label", "")).strip(".").removesuffix("()").lower()
+            if n.get("file_type") != "code" or label != parts[-1]:
+                continue
+            if len(parts) == 1 or nid.endswith("_" + "_".join(parts)):
+                hits.append(nid)
+        return hits
 
     def _untrusted_text(self) -> str:
         return "\n".join([self.event_text, *self.seen])
