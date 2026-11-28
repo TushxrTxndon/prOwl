@@ -1,4 +1,4 @@
-"""CLI: python -m nightshift <command>"""
+"""CLI: python -m prowl <command>"""
 import argparse
 import json
 import os
@@ -33,8 +33,8 @@ def setup_demo() -> None:
     enqueue(json.loads((ROOT / "examples" / "events" / "issue-57.json").read_text(encoding="utf-8")))
     print(f"demo repo ready at {DEMO_REPO}: tests fail on main, and branch {PR_BRANCH} is open for review.")
     print(f"1 issue queued in {INBOX}. The sentinel will find the other two by itself.")
-    print("Next: python -m nightshift watch             (with a model backend, see README)")
-    print("  or: python -m nightshift watch --offline   (no key, no model: replays recorded decisions against live tools)")
+    print("Next: python -m prowl watch             (with a model backend, see README)")
+    print("  or: python -m prowl watch --offline   (no key, no model: replays recorded decisions against live tools)")
 
 
 def audit(run_id: str | None, all_runs: bool) -> int:
@@ -66,7 +66,7 @@ def doctor() -> None:
     from .models import REPLAYS, BackendError, make_backend
     from .tools import TOOLS, fence
 
-    if os.getenv("NIGHTSHIFT_BACKEND", "").strip().lower() == "replay":
+    if os.getenv("PROWL_BACKEND", "").strip().lower() == "replay":
         print(f"backend: replay (offline). No model is called; {len(list(REPLAYS.glob('*.jsonl')))} recorded runs "
               f"in {REPLAYS.relative_to(ROOT)} are replayed against live tools. Cost: $0.")
         return
@@ -84,7 +84,7 @@ def doctor() -> None:
 
 def main() -> None:
     load_env()
-    p = argparse.ArgumentParser(prog="nightshift", description="Unattended on-call agent for CI failures, PRs and issues.")
+    p = argparse.ArgumentParser(prog="prowl", description="Unattended on-call agent for CI failures, PRs and issues.")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("setup-demo", help="create the demo repo (failing main + open PR branch) and queue an issue")
     w = sub.add_parser("watch", help="watch repos and inbox/, handle everything unattended, serve the live monitor")
@@ -115,7 +115,7 @@ def main() -> None:
     t.add_argument("--only", help="comma-separated file number prefixes, e.g. 16,17,18")
     a = p.parse_args()
     if getattr(a, "offline", False):
-        os.environ["NIGHTSHIFT_BACKEND"] = "replay"
+        os.environ["PROWL_BACKEND"] = "replay"
 
     if a.cmd == "setup-demo":
         setup_demo()
@@ -126,7 +126,7 @@ def main() -> None:
                 raise SystemExit("--publish only applies to --github repos")
             if a.offline:
                 raise SystemExit("--publish needs a real model; offline mode only replays the recorded demo scenarios")
-            os.environ["NIGHTSHIFT_GITHUB_PUBLISH"] = "1"
+            os.environ["PROWL_GITHUB_PUBLISH"] = "1"
         repos = a.repo or ([DEMO_REPO] if not a.github and (ROOT / DEMO_REPO / ".git").exists() else [])
         watch(repos, a.port or None, github_slugs=a.github)
     elif a.cmd == "audit":

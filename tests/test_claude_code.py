@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from nightshift.models import BackendError, ClaudeCodeBackend
+from prowl.models import BackendError, ClaudeCodeBackend
 
 
 class FakeProc:
@@ -20,7 +20,7 @@ class FakeProc:
 
 @pytest.fixture
 def backend(monkeypatch):
-    monkeypatch.setattr("nightshift.models.subprocess.Popen", FakeProc)
+    monkeypatch.setattr("prowl.models.subprocess.Popen", FakeProc)
     monkeypatch.setenv("CLAUDECODE", "1")
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "parent")
     FakeProc.calls = []
@@ -47,8 +47,8 @@ def test_isolated_invocation_and_parsed_action(backend):
 
 
 def test_protocol_lists_allowed_values():
-    from nightshift.models import json_protocol
-    from nightshift.tools import TOOLS
+    from prowl.models import json_protocol
+    from prowl.tools import TOOLS
     assert ("post_report(kind: diagnosis|review|triage, title, body, verdict: request_changes|comment|approve, "
             "findings: [{path, line, severity: high|medium|low, body, suggestion}])") in json_protocol(TOOLS)
 

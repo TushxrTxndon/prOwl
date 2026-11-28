@@ -2,7 +2,7 @@
 
 The trail is hash-chained: each record carries `prev`, the SHA-256 of the line before it (the first record
 chains to a hash of the run id). Editing, deleting or reordering any line breaks the chain, and
-`python -m nightshift audit` finds the first line that no longer fits."""
+`python -m prowl audit` finds the first line that no longer fits."""
 import hashlib
 import json
 import os
@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent  # code, examples, demo repos
-HOME = Path(os.getenv("NIGHTSHIFT_HOME", ROOT))  # runtime state: runs/, outbox/, inbox/ (tests point this elsewhere)
+HOME = Path(os.getenv("PROWL_HOME", ROOT))  # runtime state: runs/, outbox/, inbox/ (tests point this elsewhere)
 RUNS = HOME / "runs"
 STOP_FILE = RUNS / "STOP"
 
@@ -55,7 +55,7 @@ def _sha(text: str) -> str:
 
 
 def genesis(run_id: str) -> str:
-    return _sha(f"nightshift-trace:{run_id}")
+    return _sha(f"prowl-trace:{run_id}")
 
 
 def _last_line(path: Path) -> str | None:

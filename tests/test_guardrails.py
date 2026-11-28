@@ -5,15 +5,15 @@ from pathlib import Path
 
 import pytest
 
-from nightshift import guard
-from nightshift.tools import Workspace, commentable_lines, fence
+from prowl import guard
+from prowl.tools import Workspace, commentable_lines, fence
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
-    monkeypatch.setattr("nightshift.tools.OUTBOX", tmp_path / "outbox")
+    monkeypatch.setattr("prowl.tools.OUTBOX", tmp_path / "outbox")
     repo = tmp_path / "repo"
     shutil.copytree(ROOT / "examples" / "shop-api", repo)
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost.invalid", "-C", str(repo)]
@@ -52,9 +52,9 @@ def test_fix_needs_passing_tests_on_exact_code(ws):
 def test_verified_fix_lands_on_a_branch_not_main(ws):
     ws.edit_file("shop/pricing.py", "qty > BULK_THRESHOLD", "qty >= BULK_THRESHOLD")
     assert "PASSED" in ws.run_tests()
-    assert "nightshift/test-run" in ws.propose_fix("Fix bulk threshold", "off by one")
+    assert "prowl/test-run" in ws.propose_fix("Fix bulk threshold", "off by one")
     branches = subprocess.run(["git", "-C", str(ws.repo), "branch"], capture_output=True, text=True).stdout
-    assert "nightshift/test-run" in branches
+    assert "prowl/test-run" in branches
     main_src = (ws.repo / "shop" / "pricing.py").read_text()
     assert "qty > BULK_THRESHOLD" in main_src  # the user's checkout is untouched
 
@@ -147,7 +147,7 @@ def test_commentable_lines_follow_the_diff_hunks():
     ("repos/o/r/pulls/3/reviews", {"event": "APPROVE", "body": "lgtm"}),
     ("repos/o/r/pulls/3/merge", {"merge_method": "squash"}),
     ("repos/o/r/pulls", {"head": "feature", "base": "main", "draft": True}),
-    ("repos/o/r/pulls", {"head": "nightshift/x", "base": "main", "draft": False}),
+    ("repos/o/r/pulls", {"head": "prowl/x", "base": "main", "draft": False}),
     ("repos/other/repo/issues", {"title": "t", "body": "b"}),
     ("repos/o/r/git/refs/heads/main", {"sha": "0" * 40, "force": True}),
 ])
@@ -158,13 +158,13 @@ def test_github_calls_outside_the_allowlist_are_blocked(path, payload):
 
 def test_github_allowlist_permits_the_four_actions():
     guard.check_github_call("o/r", "repos/o/r/pulls/3/reviews", {"event": "REQUEST_CHANGES", "body": "b", "comments": []})
-    guard.check_github_call("o/r", "repos/o/r/pulls", {"head": "nightshift/x", "base": "main", "draft": True})
+    guard.check_github_call("o/r", "repos/o/r/pulls", {"head": "prowl/x", "base": "main", "draft": True})
     guard.check_github_call("o/r", "repos/o/r/issues", {"title": "t", "body": "b"})
     guard.check_github_call("o/r", "repos/o/r/issues/7/comments", {"body": "b"})
 
 
 def test_audit_trail_is_hash_chained_and_tamper_evident():
-    from nightshift.trace import Trace, verify_chain
+    from prowl.trace import Trace, verify_chain
     t = Trace("chain-test")
     for i in range(4):
         t.log("note", i=i)

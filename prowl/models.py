@@ -283,8 +283,8 @@ SESSION_VARS = re.compile(r"^(CLAUDECODE|CLAUDE_CODE_\w+|CLAUDE_PID|CLAUDE_AGENT
 
 def find_claude() -> str | None:
     """The real Claude Code binary. npm's .cmd/.ps1 shims are skipped so no argument passes through cmd.exe."""
-    if os.getenv("NIGHTSHIFT_CLAUDE_BIN"):
-        return os.environ["NIGHTSHIFT_CLAUDE_BIN"]
+    if os.getenv("PROWL_CLAUDE_BIN"):
+        return os.environ["PROWL_CLAUDE_BIN"]
     exe = shutil.which("claude.exe") or shutil.which("claude")
     if exe and os.name == "nt" and not exe.lower().endswith(".exe"):
         real = Path(exe).parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
@@ -307,7 +307,7 @@ class ClaudeCodeBackend(JsonActionBackend):
 
     def start(self, task: str, event_view: str, run_id: str) -> None:
         super().start(task, event_view, run_id)
-        self.dir = Path(tempfile.mkdtemp(prefix="nightshift-cc-"))  # empty cwd: nothing to read even if a tool slipped through
+        self.dir = Path(tempfile.mkdtemp(prefix="prowl-cc-"))  # empty cwd: nothing to read even if a tool slipped through
         (self.dir / "system.txt").write_text(self.system, encoding="utf-8")
 
     def prompt(self) -> str:
@@ -421,9 +421,9 @@ def _same_event(a: str, b: str) -> bool:
 
 
 def replay_for(event: dict | None) -> "ScriptedBackend":
-    """NIGHTSHIFT_REPLAY_TRACE, or the recording in examples/replays/ made for an event like this one."""
-    if os.getenv("NIGHTSHIFT_REPLAY_TRACE"):
-        return ScriptedBackend.from_trace(Path(os.environ["NIGHTSHIFT_REPLAY_TRACE"]))
+    """PROWL_REPLAY_TRACE, or the recording in examples/replays/ made for an event like this one."""
+    if os.getenv("PROWL_REPLAY_TRACE"):
+        return ScriptedBackend.from_trace(Path(os.environ["PROWL_REPLAY_TRACE"]))
     if event is None:
         raise NoRecording("Offline replay needs an event to look up its recording.")
     for path in sorted(REPLAYS.glob("*.jsonl")):
@@ -435,30 +435,30 @@ def replay_for(event: dict | None) -> "ScriptedBackend":
 
 
 def make_backend(system_full: str, system_compact: str, tools: list, event: dict | None = None):
-    """NIGHTSHIFT_BACKEND = auto | anthropic | treg | claude-code | replay.
+    """PROWL_BACKEND = auto | anthropic | treg | claude-code | replay.
     auto: Anthropic key, then Treg token, then a logged-in Claude Code on this machine.
     replay: no model at all; recorded decisions for the demo scenarios (examples/replays/), see replay_for()."""
-    choice = os.getenv("NIGHTSHIFT_BACKEND", "auto").strip().lower()
+    choice = os.getenv("PROWL_BACKEND", "auto").strip().lower()
     valid = ("auto", "anthropic", "treg", "claude-code", "replay", "none")
     if choice not in valid:
-        raise BackendError(f"NIGHTSHIFT_BACKEND={choice!r} is not a backend; use one of {', '.join(valid[:5])}. "
-                           "(Model names go in NIGHTSHIFT_CLAUDE_MODEL / NIGHTSHIFT_MODEL / NIGHTSHIFT_TREG_MODEL.)", fatal=True)
+        raise BackendError(f"PROWL_BACKEND={choice!r} is not a backend; use one of {', '.join(valid[:5])}. "
+                           "(Model names go in PROWL_CLAUDE_MODEL / PROWL_MODEL / PROWL_TREG_MODEL.)", fatal=True)
     if choice == "replay":
         return replay_for(event)
     if choice == "anthropic" or (choice == "auto" and os.getenv("ANTHROPIC_API_KEY")):
-        return AnthropicBackend(os.getenv("NIGHTSHIFT_MODEL", "claude-opus-5-5"), os.getenv("NIGHTSHIFT_EFFORT", "high"),
+        return AnthropicBackend(os.getenv("PROWL_MODEL", "claude-opus-5-5"), os.getenv("PROWL_EFFORT", "high"),
                                 system_full, tools)
     if choice == "treg" or (choice == "auto" and os.getenv("TREG_TOKEN")):
         if not os.getenv("TREG_TOKEN"):
-            raise BackendError("NIGHTSHIFT_BACKEND=treg but TREG_TOKEN is not set", fatal=True)
-        return TregBackend(os.environ["TREG_TOKEN"], os.getenv("NIGHTSHIFT_TREG_MODEL", "claude-opus-5"), system_compact,
-                           max_call_cost=float(os.getenv("NIGHTSHIFT_TREG_MAX_CALL_USD", "0.50")))
+            raise BackendError("PROWL_BACKEND=treg but TREG_TOKEN is not set", fatal=True)
+        return TregBackend(os.environ["TREG_TOKEN"], os.getenv("PROWL_TREG_MODEL", "claude-opus-5"), system_compact,
+                           max_call_cost=float(os.getenv("PROWL_TREG_MAX_CALL_USD", "0.50")))
     if choice in ("claude-code", "auto"):
         binary = find_claude()
         if binary:
-            return ClaudeCodeBackend(binary, os.getenv("NIGHTSHIFT_CLAUDE_MODEL", "sonnet"), system_full + json_protocol(tools),
-                                     max_call_cost=float(os.getenv("NIGHTSHIFT_CLAUDE_MAX_CALL_USD", "0.50")))
+            return ClaudeCodeBackend(binary, os.getenv("PROWL_CLAUDE_MODEL", "sonnet"), system_full + json_protocol(tools),
+                                     max_call_cost=float(os.getenv("PROWL_CLAUDE_MAX_CALL_USD", "0.50")))
         if choice == "claude-code":
-            raise BackendError("NIGHTSHIFT_BACKEND=claude-code but no `claude` binary found (set NIGHTSHIFT_CLAUDE_BIN)", fatal=True)
+            raise BackendError("PROWL_BACKEND=claude-code but no `claude` binary found (set PROWL_CLAUDE_BIN)", fatal=True)
     raise BackendError("no model backend: set ANTHROPIC_API_KEY or TREG_TOKEN in .env, or install and log in to "
                        "Claude Code (see README)", fatal=True)

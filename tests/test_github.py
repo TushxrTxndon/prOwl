@@ -5,10 +5,10 @@ import subprocess
 
 import pytest
 
-from nightshift import daemon, github, guard, trace
-from nightshift.demo import PR_BRANCH, make_demo_repo
-from nightshift.models import ScriptedBackend
-from nightshift.sentinel import Sentinel
+from prowl import daemon, github, guard, trace
+from prowl.demo import PR_BRANCH, make_demo_repo
+from prowl.models import ScriptedBackend
+from prowl.sentinel import Sentinel
 
 from test_e2e import TRIAGE, review_script
 
@@ -28,7 +28,7 @@ class FakeGH:
                 {"number": 1, "pull_request": {}, "title": "the PR itself"},
                 {"number": 5, "title": "Discount missing on my order", "body": "Bought 10 mugs, no discount.",
                  "user": {"login": "pat"}, "html_url": f"https://github.com/{SLUG}/issues/5"},
-                {"number": 6, "title": "Nightshift: earlier report", "body": f"old\n{github.MARK}"}],
+                {"number": 6, "title": "prOwl: earlier report", "body": f"old\n{github.MARK}"}],
         }
 
     def __call__(self, args, payload=None):
@@ -51,7 +51,7 @@ def hub(tmp_path, monkeypatch):
     subprocess.run(["git", "-C", str(bare), "update-ref", "refs/pull/1/head", pr_sha], check=True)  # what GitHub keeps
     monkeypatch.setattr(github, "STATE", tmp_path / "github.json")
     monkeypatch.setattr(github, "mirror_rel", lambda slug: str(tmp_path / "mirror"))
-    monkeypatch.delenv("NIGHTSHIFT_GITHUB_PUBLISH", raising=False)
+    monkeypatch.delenv("PROWL_GITHUB_PUBLISH", raising=False)
     fake = FakeGH(pr_sha)
     w = github.GitHubWatcher([SLUG], gh=github.GitHub(fake), remote=lambda s: str(bare))
     yield w, fake, bare, tmp_path
@@ -86,7 +86,7 @@ def test_review_is_a_dry_run_unless_publishing_is_on(hub):
     md = (daemon.OUTBOX / res["run_id"] / "github.md").read_text(encoding="utf-8")
     assert "Dry run: nothing was posted" in md and "2 line comment(s)" in md
     remote_branches = subprocess.run(["git", "-C", str(bare), "branch"], capture_output=True, text=True).stdout
-    assert "nightshift/" not in remote_branches
+    assert "prowl/" not in remote_branches
 
 
 def test_live_review_posts_line_comments_and_pushes_only_its_own_branch(hub):

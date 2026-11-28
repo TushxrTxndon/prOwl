@@ -22,6 +22,6 @@ jobs:
       - run: python -m pytest -q
       - name: Judge path with no key (recorded decisions replayed against live tools)
         run: |
-          python -m nightshift setup-demo
-          python -m nightshift eval --offline
-          python -m nightshift audit --all
+          python -m prowl setup-demo
+          python -m prowl eval --offline
+          python -m prowl audit --all

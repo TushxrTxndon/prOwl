@@ -168,20 +168,20 @@ def redact_echoes(text: str, untrusted: str) -> tuple[str, list[str]]:
 
 
 def check_github_call(slug: str, path: str, payload: dict) -> None:
-    """The complete list of things Nightshift may do on GitHub. There is no merge, approve, close, label-removal,
+    """The complete list of things prOwl may do on GitHub. There is no merge, approve, close, label-removal,
     force-push or branch-deletion call anywhere in the code; this check makes the allowlist explicit."""
     s = re.escape(slug)
     if re.fullmatch(rf"repos/{s}/pulls/\d+/reviews", path):
         if payload.get("event") not in ("COMMENT", "REQUEST_CHANGES"):
-            raise Blocked("policy: Nightshift only comments or requests changes on a PR; it never approves")
+            raise Blocked("policy: prOwl only comments or requests changes on a PR; it never approves")
     elif re.fullmatch(rf"repos/{s}/pulls", path):
-        if not str(payload.get("head", "")).startswith("nightshift/") or payload.get("draft") is not True:
-            raise Blocked("policy: Nightshift only opens draft pull requests from its own nightshift/* branches")
+        if not str(payload.get("head", "")).startswith("prowl/") or payload.get("draft") is not True:
+            raise Blocked("policy: prOwl only opens draft pull requests from its own prowl/* branches")
     elif not (re.fullmatch(rf"repos/{s}/issues", path) or re.fullmatch(rf"repos/{s}/issues/\d+/comments", path)):
         raise Blocked(f"policy: GitHub call not on the allowlist: POST {path}")
     check_outbound(json.dumps(payload))
 
 
 def check_branch(name: str) -> None:
-    if not name.startswith("nightshift/"):
-        raise Blocked(f"policy: the agent only commits to nightshift/* branches, not {name}")
+    if not name.startswith("prowl/"):
+        raise Blocked(f"policy: the agent only commits to prowl/* branches, not {name}")

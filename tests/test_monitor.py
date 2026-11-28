@@ -5,11 +5,11 @@ import urllib.request
 
 import pytest
 
-from nightshift import daemon, trace
-from nightshift.dashboard import serve
-from nightshift.demo import make_demo_repo
-from nightshift.models import ScriptedBackend
-from nightshift.sentinel import Sentinel
+from prowl import daemon, trace
+from prowl.dashboard import serve
+from prowl.demo import make_demo_repo
+from prowl.models import ScriptedBackend
+from prowl.sentinel import Sentinel
 
 
 @pytest.fixture(scope="module")
@@ -40,7 +40,7 @@ def test_page_and_run_detail(base, tmp_path):
     ci = next(e for e in Sentinel([str(repo)], state_file=tmp_path / "s.json").poll() if e["type"] == "ci_failure")
     res = daemon.handle(ci, ScriptedBackend([{"tool": "run_tests"}, {"tool": "escalate", "args": {"reason": "r", "findings": "f"}}]), retry=False)
     status, page = call(base + "/")
-    assert status == 200 and "Nightshift" in page
+    assert status == 200 and "prOwl" in page
     status, st = call(base + "/api/state")
     run = next(r for r in st["runs"] if r["id"] == res["run_id"])
     assert run["state"] == "escalated" and run["tools"] == 2 and run["type"] == "ci_failure"
@@ -50,7 +50,7 @@ def test_page_and_run_detail(base, tmp_path):
 
 
 def test_hand_over_issue_is_validated(base, tmp_path, monkeypatch):
-    monkeypatch.setattr("nightshift.dashboard._watcher", lambda: {"alive": True, "repos": [str(tmp_path)]})
+    monkeypatch.setattr("prowl.dashboard._watcher", lambda: {"alive": True, "repos": [str(tmp_path)]})
     assert call(base + "/api/issue", {"title": "x", "body": "short"})[0] == 400
     assert call(base + "/api/issue", {"title": "Checkout is wrong", "body": "Charged full price for 10 mugs."},
                 origin="https://evil.example")[0] == 403

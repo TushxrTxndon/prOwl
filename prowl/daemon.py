@@ -19,7 +19,7 @@ def validate(event: dict) -> None:
     if event.get("type") not in EVENT_TYPES:
         raise ValueError(f"type must be one of {sorted(EVENT_TYPES)}")
     if not (ROOT / str(event.get("repo", ""))).is_dir():
-        raise ValueError(f"repo not found: {event.get('repo')} (run `python -m nightshift setup-demo` first?)")
+        raise ValueError(f"repo not found: {event.get('repo')} (run `python -m prowl setup-demo` first?)")
     if "body" not in event and not (ROOT / str(event.get("body_file", ""))).is_file():
         raise ValueError("event needs `body` or an existing `body_file`")
 

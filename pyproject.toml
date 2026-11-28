@@ -1,5 +1,5 @@
 [project]
-name = "nightshift"
+name = "prowl"
 version = "0.1.0"
 description = "Unattended on-call agent for CI failures, pull requests and issues, with guardrails enforced in code."
 requires-python = ">=3.12"

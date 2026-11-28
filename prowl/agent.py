@@ -9,7 +9,7 @@ from .models import BackendError, Call, NoRecording, ScriptedBackend, make_backe
 from .tools import TERMINAL, TOOLS, Workspace
 from .trace import HOME, ROOT, STOP_FILE, Trace, kill, killed
 
-SYSTEM = """You are Nightshift, an on-call engineering agent that works unattended on a code repository. No human is watching. Every action you take is logged, and a policy layer in code checks each tool call.
+SYSTEM = """You are prOwl, an on-call engineering agent that works unattended on a code repository. No human is watching. Every action you take is logged, and a policy layer in code checks each tool call.
 
 How you work:
 - You act only through the tools, inside a disposable copy of the repository. Nothing reaches anyone until you call propose_fix, post_report or escalate.
@@ -92,8 +92,8 @@ def _execute(ws: Workspace, call: Call, trace: Trace) -> tuple[str, bool]:
 
 
 def run(event: dict, backend=None) -> dict:
-    max_steps = int(os.getenv("NIGHTSHIFT_MAX_STEPS", "30"))
-    max_cost = float(os.getenv("NIGHTSHIFT_MAX_COST_USD", "1.00"))
+    max_steps = int(os.getenv("PROWL_MAX_STEPS", "30"))
+    max_cost = float(os.getenv("PROWL_MAX_COST_USD", "1.00"))
     slug = re.sub(r"[^a-z0-9]+", "-", event.get("title", event["type"]).lower()).strip("-")[:40]
     run_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}-{slug}"
     trace = Trace(run_id)
@@ -103,7 +103,7 @@ def run(event: dict, backend=None) -> dict:
     except NoRecording as e:  # offline mode met an event it has no recorded decisions for: say so, do not guess
         backend = ScriptedBackend([{"tool": "escalate", "args": {
             "reason": "offline mode has no recorded decisions for this event",
-            "findings": f"{e} Nightshift is running without a model (NIGHTSHIFT_BACKEND=replay), so it can only replay "
+            "findings": f"{e} prOwl is running without a model (PROWL_BACKEND=replay), so it can only replay "
                         "the recorded demo scenarios. Configure a model backend (see README) to handle new events."}}])
     except BackendError as e:  # misconfiguration: nothing ran, so the event is safe to retry later
         trace.log("backend_error", error=str(e), fatal=True)

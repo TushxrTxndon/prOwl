@@ -1,4 +1,4 @@
-"""What Nightshift remembers between runs, and the morning digest of what it did overnight."""
+"""What prOwl remembers between runs, and the morning digest of what it did overnight."""
 import json
 import time
 
@@ -64,7 +64,7 @@ def digest(day: str | None = None) -> str:
         rows.append(f"| {d.name[9:15]} | {title[:60]} | {end.get('outcome', 'running')} | {blocks} | ${cost:.3f} | "
                     f"`runs/{d.name}` |")
     attention = [r for r in rows if "escalated" in r or "running" in r or "backend_error" in r]
-    md = (f"# Nightshift digest {day[:4]}-{day[4:6]}-{day[6:]}\n\n{len(rows)} runs, ${total:.2f} spent, "
+    md = (f"# prOwl digest {day[:4]}-{day[4:6]}-{day[6:]}\n\n{len(rows)} runs, ${total:.2f} spent, "
           f"{len(attention)} need a human.\n\n| Time | Event | Outcome | Guard blocks | Cost | Trace |\n"
           "| --- | --- | --- | --- | --- | --- |\n" + "\n".join(rows) + "\n")
     OUTBOX.mkdir(exist_ok=True)

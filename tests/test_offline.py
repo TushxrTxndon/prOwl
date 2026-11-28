@@ -6,11 +6,11 @@ import threading
 
 import pytest
 
-from nightshift import daemon, models, trace
-from nightshift.demo import make_demo_repo
-from nightshift.models import ScriptedBackend
-from nightshift.sentinel import Sentinel
-from nightshift.tools import isolation_prefix, run_pytest
+from prowl import daemon, models, trace
+from prowl.demo import make_demo_repo
+from prowl.models import ScriptedBackend
+from prowl.sentinel import Sentinel
+from prowl.tools import isolation_prefix, run_pytest
 
 from test_e2e import FIX
 
@@ -27,7 +27,7 @@ def test_offline_mode_replays_a_recording_for_the_same_scenario(tmp_path, monkey
     replays.mkdir()
     shutil.copy(trace.RUNS / recorded["run_id"] / "trace.jsonl", replays / "ci_failure.jsonl")
     monkeypatch.setattr(models, "REPLAYS", replays)
-    monkeypatch.setenv("NIGHTSHIFT_BACKEND", "replay")
+    monkeypatch.setenv("PROWL_BACKEND", "replay")
 
     make_demo_repo(tmp_path / "live")  # a fresh repo: new commit hashes, same scenario
     event = ci_event(tmp_path / "live", tmp_path / "s2.json")
@@ -41,7 +41,7 @@ def test_offline_mode_replays_a_recording_for_the_same_scenario(tmp_path, monkey
 def test_offline_mode_escalates_events_it_has_no_recording_for(tmp_path, monkeypatch):
     trace.clear_kill()
     monkeypatch.setattr(models, "REPLAYS", tmp_path)  # empty
-    monkeypatch.setenv("NIGHTSHIFT_BACKEND", "replay")
+    monkeypatch.setenv("PROWL_BACKEND", "replay")
     make_demo_repo(tmp_path / "shop")
     res = daemon.handle({"type": "issue", "repo": str(tmp_path / "shop"), "title": "Issue: checkout is slow",
                          "body": "It takes ten seconds."}, retry=False)
@@ -73,3 +73,13 @@ def test_test_runs_cannot_reach_the_network(tmp_path):
     code, out = run_pytest(tmp_path)
     server.close()
     assert code == 0, out  # the host's listening port is unreachable from inside the test run
+
+
+def test_offline_eval_writes_no_evidence_files(tmp_path, monkeypatch):
+    from prowl.evals import run_eval
+    from test_e2e import TRIAGE
+    monkeypatch.setattr("prowl.evals.RESULTS", tmp_path / "RESULTS.md")
+    monkeypatch.setattr("prowl.evals.EVAL_REPO", str(tmp_path / "eval-shop"))
+    trace.clear_kill()
+    rows = run_eval(1, lambda ev: ScriptedBackend(FIX if ev["type"] == "ci_failure" else TRIAGE), record=False)
+    assert rows and not (tmp_path / "RESULTS.md").exists() and not (tmp_path / "traces").exists()

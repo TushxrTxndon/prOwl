@@ -99,7 +99,7 @@ def hand_over_issue(data: dict) -> dict:
     w = _watcher()
     repo = (w["repos"] or [None])[0] or ("sandbox/shop-api" if (ROOT / "sandbox" / "shop-api").is_dir() else None)
     if not repo:
-        raise ValueError("No repo to file it against. Run `python -m nightshift setup-demo` first.")
+        raise ValueError("No repo to file it against. Run `python -m prowl setup-demo` first.")
     enqueue({"type": "issue", "repo": repo, "title": f"Issue: {title}", "source": "monitor", "body": body})
     return {"queued": True, "repo": repo, "watcher": w["alive"]}
 

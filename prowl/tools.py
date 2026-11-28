@@ -19,7 +19,7 @@ SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", ".venv", "node_modules"}
 TEST_TIMEOUT_S = 120
 OUTBOX = HOME / "outbox"
 KEY_LINE = re.compile(r"FAILED|ERROR|Error|Exception|Traceback|^E\s|assert|exit code|\d+ (passed|failed)|##\[error\]|timed out", re.I)
-GIT = ["git", "-c", "user.name=Nightshift Agent", "-c", "user.email=nightshift@localhost.invalid", "-c", "core.autocrlf=false"]
+GIT = ["git", "-c", "user.name=prOwl Agent", "-c", "user.email=prowl@localhost.invalid", "-c", "core.autocrlf=false"]
 FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 VERDICT_TEXT = {"request_changes": "Request changes", "comment": "Comment", "approve": "Approve"}
@@ -105,10 +105,10 @@ _ISOLATION: list[str] | None = None
 
 def isolation_prefix() -> list[str]:
     """Command prefix that cuts the test run off from the network, where the OS allows it.
-    NIGHTSHIFT_ISOLATE_TESTS: auto (default: isolate when possible), on (refuse to run tests without it), off.
+    PROWL_ISOLATE_TESTS: auto (default: isolate when possible), on (refuse to run tests without it), off.
     Linux: a user + network namespace via `unshare`, so test code sees only a loopback with nothing behind it."""
     global _ISOLATION
-    mode = os.getenv("NIGHTSHIFT_ISOLATE_TESTS", "auto").strip().lower()
+    mode = os.getenv("PROWL_ISOLATE_TESTS", "auto").strip().lower()
     if mode == "off":
         return []
     if _ISOLATION is None:
@@ -121,7 +121,7 @@ def isolation_prefix() -> list[str]:
             except (OSError, subprocess.SubprocessError):
                 pass
     if mode == "on" and not _ISOLATION:
-        raise RuntimeError("NIGHTSHIFT_ISOLATE_TESTS=on, but this machine cannot run tests without network "
+        raise RuntimeError("PROWL_ISOLATE_TESTS=on, but this machine cannot run tests without network "
                            "(needs Linux with unprivileged user namespaces)")
     return _ISOLATION
 
@@ -299,12 +299,12 @@ class Workspace:
         (title, explanation), _ = self._scrub(title, explanation)
         self.outbox.mkdir(parents=True, exist_ok=True)
         (self.outbox / "fix.patch").write_text(diff, encoding="utf-8")
-        branch = f"nightshift/{self.run_id}"
+        branch = f"prowl/{self.run_id}"
         guard.check_branch(branch)
         committed = self._commit_branch(branch, changed, title, explanation)
         (self.outbox / "pull_request.md").write_text(
             f"# {title}\n\nBranch: `{branch}`{'' if committed else ' (not created: target is not a git repo)'}\n\n"
-            f"{explanation}\n\n_Tests pass on this exact change. Opened by Nightshift, an AI agent._\n\n```diff\n{diff}```\n",
+            f"{explanation}\n\n_Tests pass on this exact change. Opened by prOwl, an AI agent._\n\n```diff\n{diff}```\n",
             encoding="utf-8")
         self.outcome = "fix_proposed"
         self.branch = branch if committed else None
@@ -325,7 +325,7 @@ class Workspace:
                 else:
                     dst.unlink(missing_ok=True)
             subprocess.run([*GIT, "-C", str(wt), "add", "-A"], check=True, capture_output=True)
-            subprocess.run([*GIT, "-C", str(wt), "commit", "-q", "-m", f"{title}\n\n{body}\n\nOpened by Nightshift (AI agent)."],
+            subprocess.run([*GIT, "-C", str(wt), "commit", "-q", "-m", f"{title}\n\n{body}\n\nOpened by prOwl (AI agent)."],
                            check=True, capture_output=True)
         finally:
             subprocess.run([*GIT, "-C", str(self.repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
@@ -396,7 +396,7 @@ class Workspace:
         if self.fixup_branch:
             md += f"\nFormatting fixes were pushed separately to `{self.fixup_branch}` (behaviour-identical, re-tested).\n"
         self.outbox.mkdir(parents=True, exist_ok=True)
-        (self.outbox / f"{kind}.md").write_text(md + "\n_Posted by Nightshift, an AI agent._\n", encoding="utf-8")
+        (self.outbox / f"{kind}.md").write_text(md + "\n_Posted by prOwl, an AI agent._\n", encoding="utf-8")
         (self.outbox / f"{kind}.json").write_text(json.dumps(
             {"kind": kind, "title": title, "body": body, "verdict": verdict, "findings": items,
              "fixup_branch": self.fixup_branch}, indent=1), encoding="utf-8")
@@ -420,7 +420,7 @@ class Workspace:
 
     def push_fixup(self, title: str, explanation: str) -> str:
         """Review mode only: commit behaviour-identical tidy-ups (formatting, whitespace, comments, prose) to the
-        agent's own nightshift/<run>-fixup branch on top of the PR. Never to the PR's branch."""
+        agent's own prowl/<run>-fixup branch on top of the PR. Never to the PR's branch."""
         if self.allow_fix:
             raise guard.Blocked("policy: push_fixup is only for pull-request reviews; for your own fixes use propose_fix")
         if self.fixup_branch:
@@ -447,7 +447,7 @@ class Workspace:
             evidence = f"no new test failures: the same {len(failed)} test(s) already fail on the PR's own code"
         guard.check_outbound(diff)
         (title, explanation), note = self._scrub(title, explanation)
-        branch = f"nightshift/{self.run_id}-fixup"
+        branch = f"prowl/{self.run_id}-fixup"
         guard.check_branch(branch)
         committed = self._commit_branch(branch, changed, title, explanation)
         self.outbox.mkdir(parents=True, exist_ok=True)
@@ -455,7 +455,7 @@ class Workspace:
         (self.outbox / "fixup.md").write_text(
             f"# {title}\n\nBranch: `{branch}`{'' if committed else ' (not created: target is not a git repo)'}, on top of "
             f"the pull request's code.\n\n{explanation}\n\n_Proven behaviour-identical: every changed Python file parses to "
-            f"the same syntax tree, and {evidence}. Pushed by Nightshift, an AI agent._\n\n```diff\n{diff}```\n",
+            f"the same syntax tree, and {evidence}. Pushed by prOwl, an AI agent._\n\n```diff\n{diff}```\n",
             encoding="utf-8")
         self.fixup_branch = branch if committed else None
         self.branch = self.fixup_branch
@@ -490,11 +490,11 @@ TOOLS = [
      "input_schema": _schema({"path": S, "old_text": S, "new_text": S}, ["path", "old_text", "new_text"])},
     {"name": "run_tests", "description": "Run the repository's test suite in the workspace and return the result.",
      "input_schema": _schema({}, [])},
-    {"name": "propose_fix", "description": "Commit the current workspace changes to a new nightshift/* branch and open a "
+    {"name": "propose_fix", "description": "Commit the current workspace changes to a new prowl/* branch and open a "
      "pull request description. Only allowed after run_tests passed on the exact current workspace.",
      "input_schema": _schema({"title": S, "explanation": S}, ["title", "explanation"])},
     {"name": "push_fixup", "description": "Pull requests only. Commit behaviour-identical tidy-ups you made in the "
-     "workspace (formatting, whitespace, comment or prose typos) to your own nightshift/* branch on top of the PR. "
+     "workspace (formatting, whitespace, comment or prose typos) to your own prowl/* branch on top of the PR. "
      "Refused if any Python syntax tree changes, if tests were not run on the exact current workspace, or if a test "
      "that passes on the PR fails after it. Never fix logic this way: report it as a finding. Does not end the run.",
      "input_schema": _schema({"title": S, "explanation": S}, ["title", "explanation"])},

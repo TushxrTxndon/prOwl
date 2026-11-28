@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nightshift</title>
+<title>prOwl</title>
 <style>
 :root {
   --panel: #1F2B2A;      /* signal-box panel */
@@ -167,7 +167,7 @@ pre { background: #18211F; border: 1px solid var(--rule); border-radius: 4px; pa
 </head>
 <body>
 <header class="bar">
-  <div class="brand"><span class="lamp ok" aria-hidden="true"></span><h1>Nightshift</h1></div>
+  <div class="brand"><span class="lamp ok" aria-hidden="true"></span><h1>prOwl</h1></div>
   <p class="duty" id="duty"><span class="lamp" id="duty-lamp"></span><span id="duty-text">Connecting to the watcher…</span></p>
   <dl class="tonight" id="tonight" aria-label="Today so far"></dl>
   <button class="kill" id="stop" type="button">Stop everything</button>
@@ -211,7 +211,7 @@ pre { background: #18211F; border: 1px solid var(--rule); border-radius: 4px; pa
   </aside>
 
   <section class="run" id="run" aria-labelledby="run-title">
-    <p class="empty" id="run-empty">Nothing has run yet. Start the watcher with <code>python -m nightshift watch</code>, or hand over an issue.</p>
+    <p class="empty" id="run-empty">Nothing has run yet. Start the watcher with <code>python -m prowl watch</code>, or hand over an issue.</p>
     <div id="run-body" hidden>
       <div class="run-head"><h2 id="run-title"></h2></div>
       <div class="run-meta" id="run-meta"></div>
@@ -250,7 +250,7 @@ const ST = {
   agent:  { x: 420, y: 106, w: 130, name: "Agent", about: "Claude reads the evidence and picks one action at a time. It works in a throwaway copy of the repo." },
   tools:  { x: 600, y: 106, w: 130, name: "Tools", about: "Read, search, edit, run the tests. There is no shell and no network tool to misuse." },
   guard:  { x: 780, y: 106, w: 120, name: "Guard", about: "Code that checks every action: no editing tests, no secrets out, no fix without passing tests, never main." },
-  fix:    { x: 935, y: 14,  w: 132, name: "Fix branch", about: "Committed to a nightshift/ branch only after the tests pass on that exact code. Your checkout is untouched." },
+  fix:    { x: 935, y: 14,  w: 132, name: "Fix branch", about: "Committed to a prowl/ branch only after the tests pass on that exact code. Your checkout is untouched." },
   report: { x: 935, y: 106, w: 132, name: "Report", about: "A CI diagnosis, a pull-request review with line comments, or an issue triage, posted to the outbox (and to GitHub in GitHub mode)." },
   human:  { x: 935, y: 198, w: 132, name: "Needs you", about: "When it cannot be sure, or a budget runs out, it stops and writes down what it found." },
   verify: { x: 1095, y: 14, w: 125, name: "Re-test", about: "The fix branch is tested again in a clean checkout. If that fails, it is marked do-not-merge." },
@@ -377,7 +377,7 @@ function renderTop() {
   let lamp = "", text;
   if (S.killed) { lamp = "stop"; text = "Stopped by the kill switch"; }
   else if (w.alive) { lamp = "ok"; text = `On duty, watching <code>${esc((w.repos || []).join(", ") || "the inbox")}</code>`; }
-  else text = "Off duty. Start it with <code>python -m nightshift watch</code>";
+  else text = "Off duty. Start it with <code>python -m prowl watch</code>";
   $("duty-lamp").className = "lamp " + lamp;
   $("duty-text").innerHTML = text;
   const t = todaysRuns();
@@ -389,7 +389,7 @@ function renderTop() {
   stop.disabled = !!S.killed; stop.textContent = S.killed ? "Stopped" : "Stop everything";
   const b = $("banner");
   b.hidden = !S.killed;
-  if (S.killed) b.innerHTML = `Everything stopped (${esc(S.stop_reason || "")}). Work in progress was cancelled, not finished. Run <code>python -m nightshift watch</code> to resume.`;
+  if (S.killed) b.innerHTML = `Everything stopped (${esc(S.stop_reason || "")}). Work in progress was cancelled, not finished. Run <code>python -m prowl watch</code> to resume.`;
 }
 
 function renderRuns() {
@@ -542,7 +542,7 @@ function chainHtml(c, id) {
   const text = c.status === "intact" ? `Hash chain intact: all ${c.records} records are unaltered and in order.`
     : c.status === "broken" ? `Hash chain broken at record ${c.bad_line}: a line was edited, removed or reordered.`
     : c.status === "unchained" ? "This trail was written before hash-chaining, so it cannot be checked." : "";
-  return text ? `<p class="note ${c.status === "intact" ? "good" : c.status === "broken" ? "bad" : ""}">${esc(text)} Check it yourself: <code>python -m nightshift audit ${esc(id)}</code></p>` : "";
+  return text ? `<p class="note ${c.status === "intact" ? "good" : c.status === "broken" ? "bad" : ""}">${esc(text)} Check it yourself: <code>python -m prowl audit ${esc(id)}</code></p>` : "";
 }
 
 function renderRun() {
@@ -562,7 +562,7 @@ function renderRun() {
   const panel = $("panel");
   if (tab === "steps") panel.innerHTML = `<label class="filter"><input type="checkbox" id="only"${onlyProblems ? " checked" : ""}> Show only blocks, errors and stops</label>` + stepsHtml(detail.records);
   else if (tab === "result") panel.innerHTML = resultHtml();
-  else panel.innerHTML = `<p class="note">Every line the agent logged, in order. In a terminal: <code>python -m nightshift replay ${esc(s.id)}</code></p>${chainHtml(detail.chain, s.id)}<pre>${esc(detail.records.map(r => JSON.stringify(r)).join("\n"))}</pre>`;
+  else panel.innerHTML = `<p class="note">Every line the agent logged, in order. In a terminal: <code>python -m prowl replay ${esc(s.id)}</code></p>${chainHtml(detail.chain, s.id)}<pre>${esc(detail.records.map(r => JSON.stringify(r)).join("\n"))}</pre>`;
 }
 
 /* ---------- data ---------- */
@@ -628,7 +628,7 @@ $("handover").addEventListener("submit", async e => {
   try {
     const r = await getJSON("/api/issue", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title: f.title.value, body: f.body.value }) });
-    msg.textContent = r.watcher ? `Issue handed over. Nightshift picks it up within a few seconds.` : `Issue saved to the inbox. Start the watcher to process it.`;
+    msg.textContent = r.watcher ? `Issue handed over. prOwl picks it up within a few seconds.` : `Issue saved to the inbox. Start the watcher to process it.`;
     f.reset(); pinned = false; tick();
   } catch (err) { msg.className = "form-msg err"; msg.textContent = err.message; }
 });

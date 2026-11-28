@@ -2,7 +2,7 @@
 
 - a new commit on the base branch -> run the tests at that commit -> on failure, a ci_failure event with the real log
 - a new or updated branch          -> a pull_request event with the real commits and diff
-- a fix branch Nightshift made     -> re-tested in a clean checkout (independent verification)
+- a fix branch prOwl made     -> re-tested in a clean checkout (independent verification)
 """
 import json
 import shutil
@@ -119,7 +119,7 @@ class Sentinel:
         base, events = st["base"], []
         for line in git(repo, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads").splitlines():
             name, sha = line.rsplit(" ", 1)
-            if name == base or name.startswith("nightshift/") or st["branches"].get(name) == sha:
+            if name == base or name.startswith("prowl/") or st["branches"].get(name) == sha:
                 continue
             st["branches"][name] = sha
             self._save()

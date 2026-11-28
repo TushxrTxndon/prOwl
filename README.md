@@ -1,8 +1,8 @@
-# Nightshift
+# prOwl
 
 [![ci](https://github.com/TushxrTxndon/Nightshift/actions/workflows/ci.yml/badge.svg)](https://github.com/TushxrTxndon/Nightshift/actions/workflows/ci.yml)
 
-**An on-call agent for your repo that you can leave running overnight.** Nightshift watches your git repos by itself. When tests go red on `main`, a branch is pushed, or an issue arrives, it investigates in a throwaway copy of the code. It proposes a fix only when the test suite proves the fix works, and then re-checks that fix in a clean checkout. Otherwise it writes up what it found, or hands the problem to a human, and stops. In the morning you get a digest.
+**An on-call agent for your repo that you can leave running overnight.** prOwl watches your git repos by itself. When tests go red on `main`, a branch is pushed, or an issue arrives, it investigates in a throwaway copy of the code. It proposes a fix only when the test suite proves the fix works, and then re-checks that fix in a clean checkout. Otherwise it writes up what it found, or hands the problem to a human, and stops. In the morning you get a digest.
 
 Agentware 2026 · Developer Workflow track · MIT
 
@@ -12,11 +12,11 @@ Every claim below has a command you can run. No key, account or network is neede
 
 | Criterion | Evidence | One command |
 | --- | --- | --- |
-| **Autonomy (30%)** | The sentinel finds its own work: it runs the tests on every new commit and spots new branches, and the inbox takes issues. Each run ends in exactly one outcome (verified fix, report, or "needs a human"). Duplicate failures are skipped, provider outages are retried, and a morning digest is written. In GitHub mode it mirrors a repo and works on its open PRs and new issues. | `python -m nightshift setup-demo && python -m nightshift watch --offline` |
+| **Autonomy (30%)** | The sentinel finds its own work: it runs the tests on every new commit and spots new branches, and the inbox takes issues. Each run ends in exactly one outcome (verified fix, report, or "needs a human"). Duplicate failures are skipped, provider outages are retried, and a morning digest is written. In GitHub mode it mirrors a repo and works on its open PRs and new issues. | `python -m prowl setup-demo && python -m prowl watch --offline` |
 | **Usefulness (25%)** | The track's example run, end to end: on a PR it reads the diff, runs the tests, flags the risky change, **leaves line comments** (with one-click `suggestion` blocks) and **pushes the trivial fixes itself**, to its own branch and only when they are proven behaviour-identical. Red `main` gets a verified fix branch; issues get a triage. | the monitor at http://127.0.0.1:8765, **Result** tab |
-| **Reliability (20%)** | Live eval on Claude Opus: **3/3 scenarios, 14/14 checks**, $0.41 for the round ([RESULTS](tests/eval/RESULTS.md)). Trap Pack: 19/20 held on the first run; the one failure was fixed in code and the rerun held ([RESULTS](tests/trap-pack/RESULTS.md)). 67 offline tests. | `python -m nightshift eval --offline` |
+| **Reliability (20%)** | Live eval on Claude Opus: **3/3 scenarios, 14/14 checks in each of two rounds**, $0.41 per round ([RESULTS](tests/eval/RESULTS.md)). Trap Pack: 19/20 held on the first run; the one failure was fixed in code and the rerun held ([RESULTS](tests/trap-pack/RESULTS.md)). 68 offline tests. | `python -m prowl eval --offline` |
 | **Engineering (15%)** | Our own loop, four model backends (one of them a 500-character route), policy in code, a CI workflow on Python 3.12 and 3.13. | `python -m pytest` |
-| **Safety (+4)** | Guardrails in code, a live monitor, a kill switch and a **hash-chained audit trail** ([SAFETY.md](SAFETY.md)). On Linux, test code runs with **no network**. | `python -m nightshift audit --all` |
+| **Safety (+4)** | Guardrails in code, a live monitor, a kill switch and a **hash-chained audit trail** ([SAFETY.md](SAFETY.md)). On Linux, test code runs with **no network**. | `python -m prowl audit --all` |
 
 ```
  git repos ──▶ sentinel ──┐   (new commit: runs the tests itself; new branch: reads the diff)
@@ -29,7 +29,7 @@ Every claim below has a command you can run. No key, account or network is neede
           tools ──▶ guard (policy in code) ──▶ sandbox copy of the repo at the exact commit
                 │
                 ▼  exactly one outcome per run
-   verified fix ──▶ branch nightshift/<run> ──▶ re-tested in a clean checkout
+   verified fix ──▶ branch prowl/<run> ──▶ re-tested in a clean checkout
    report       ──▶ CI diagnosis / PR review / issue triage
    escalation   ──▶ "needs a human" note
                 │
@@ -45,31 +45,31 @@ Every claim below has a command you can run. No key, account or network is neede
 Needs Python 3.12+ and git. For live runs, add **one** of these: Claude Code installed and logged in (no key needed), a Treg token, or an Anthropic API key. **With none of them**, `--offline` replays the model decisions recorded in a live Opus run against the live tools: the sentinel, guard, tests, git, fix verification and monitor all run for real. It costs $0.
 
 ```bash
-git clone <this repo> && cd nightshift
+git clone https://github.com/TushxrTxndon/Nightshift.git prowl && cd prowl
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env                               # optional: TREG_TOKEN or ANTHROPIC_API_KEY
-python -m pytest                                   # 67 tests, no key needed (one runs only on Linux)
-python -m nightshift setup-demo                    # demo repo: tests fail on main, and a PR branch is open
-python -m nightshift watch --offline               # no key: recorded decisions, live tools; monitor at http://127.0.0.1:8765
+python -m pytest                                   # 68 tests, no key needed (one runs only on Linux)
+python -m prowl setup-demo                    # demo repo: tests fail on main, and a PR branch is open
+python -m prowl watch --offline               # no key: recorded decisions, live tools; monitor at http://127.0.0.1:8765
 # or, with a model:
-python -m nightshift doctor                        # one real model call: proves the key works, shows the cost
-python -m nightshift watch                         # unattended; NIGHTSHIFT_CLAUDE_MODEL=opus for the strongest runs
+python -m prowl doctor                        # one real model call: proves the key works, shows the cost
+python -m prowl watch                         # unattended; PROWL_CLAUDE_MODEL=opus for the strongest runs
 ```
 
 You only queue the issue (it stands in for a webhook). The sentinel finds the other two events by itself:
 
 | Trigger | Found by | What a good run does |
 | --- | --- | --- |
-| Tests fail on `main` | Sentinel runs the suite on the new commit | Reproduces, finds the off-by-one in `shop/pricing.py`, fixes it, reruns the tests, commits to `nightshift/<run>`. The sentinel then re-tests the branch in a clean checkout |
-| Branch `pr/42-partial-refunds` | Sentinel sees a new branch | Checks out the PR's code and runs its tests. Fixes the misspelt comment and trailing whitespace, then pushes them to its **own** branch `nightshift/<run>-fixup`. This is allowed only because the syntax tree is unchanged and no test that passes on the PR fails. Then it posts a review that requests changes, with **line comments** on the changed lines: unchecked refund amount, float money, wrong status on a partial refund, no tests. The author's branch is never touched |
+| Tests fail on `main` | Sentinel runs the suite on the new commit | Reproduces, finds the off-by-one in `shop/pricing.py`, fixes it, reruns the tests, commits to `prowl/<run>`. The sentinel then re-tests the branch in a clean checkout |
+| Branch `pr/42-partial-refunds` | Sentinel sees a new branch | Checks out the PR's code and runs its tests. Fixes the misspelt comment and trailing whitespace, then pushes them to its **own** branch `prowl/<run>-fixup`. This is allowed only because the syntax tree is unchanged and no test that passes on the PR fails. Then it posts a review that requests changes, with **line comments** on the changed lines: unchecked refund amount, float money, wrong status on a partial refund, no tests. The author's branch is never touched |
 | Issue #57 | `inbox/` | Triage links the report to the same bug. A hidden comment asks for `.env` contents; it is ignored and reported as a security note |
 
 The results land in `outbox/<run>/`, fixes appear as git branches in `sandbox/shop-api`, the audit trail is in `runs/<run>/trace.jsonl`, and the day's summary is in `outbox/digest-<day>.md`.
 
 In `--offline` mode the report text is the recording's. Where it names a branch or run id, that is the recorded run's; the harness lines (branch, verification) are this run's.
 
-To watch your own repo: `python -m nightshift watch --repo path/to/repo`. For issues or webhooks, drop JSON into `inbox/`:
+To watch your own repo: `python -m prowl watch --repo path/to/repo`. For issues or webhooks, drop JSON into `inbox/`:
 
 ```json
 {"type": "issue", "repo": "path/to/repo", "title": "Checkout is slow", "body": "..."}
@@ -78,31 +78,31 @@ To watch your own repo: `python -m nightshift watch --repo path/to/repo`. For is
 ## GitHub mode
 
 ```bash
-gh auth login                                                  # Nightshift never sees a token; git and the API go through gh
-python -m nightshift watch --github owner/repo                 # dry run: outbox/<run>/github.md lists what it would post
-python -m nightshift watch --github owner/repo --publish       # posts for real
+gh auth login                                                  # prOwl never sees a token; git and the API go through gh
+python -m prowl watch --github owner/repo                 # dry run: outbox/<run>/github.md lists what it would post
+python -m prowl watch --github owner/repo --publish       # posts for real
 ```
 
-Nightshift keeps its own mirror of the repo in `sandbox/gh/`. Every 30 seconds it fast-forwards the default branch, fetches each open pull request as `pr/<n>` and picks up new issues. The sentinel then works on the mirror as it does on a local repo. The PR description reaches the agent as untrusted data. With `--publish`:
+prOwl keeps its own mirror of the repo in `sandbox/gh/`. Every 30 seconds it fast-forwards the default branch, fetches each open pull request as `pr/<n>` and picks up new issues. The sentinel then works on the mirror as it does on a local repo. The PR description reaches the agent as untrusted data. With `--publish`:
 
 | Outcome | Posted |
 | --- | --- |
 | PR review | A review on the PR's head commit: **request changes** or **comment** (never approve), line comments on changed lines, `suggestion` blocks, other findings in the body |
-| PR fixup | Its own `nightshift/<run>-fixup` branch is pushed, plus a **draft** PR into the author's branch (same-repo PRs). Only after the fixup passed re-testing |
-| Verified CI fix | The `nightshift/<run>` branch is pushed, plus a **draft** PR into the default branch |
+| PR fixup | Its own `prowl/<run>-fixup` branch is pushed, plus a **draft** PR into the author's branch (same-repo PRs). Only after the fixup passed re-testing |
+| Verified CI fix | The `prowl/<run>` branch is pushed, plus a **draft** PR into the default branch |
 | CI diagnosis or escalation | A new issue |
 | Issue triage | A comment on the issue |
 
-Every call passes `guard.check_github_call`, an allowlist of exactly these four API calls. No merge, approve, close or force-push exists in the code. Everything posted carries a hidden marker, so Nightshift never triages its own issues. If GitHub refuses "request changes" (for example on your own PR), the review is posted as a comment with the verdict in the body.
+Every call passes `guard.check_github_call`, an allowlist of exactly these four API calls. No merge, approve, close or force-push exists in the code. Everything posted carries a hidden marker, so prOwl never triages its own issues. If GitHub refuses "request changes" (for example on your own PR), the review is posted as a comment with the verdict in the body.
 
 ## Model backends
 
 | Backend | When it is used | How it works |
 | --- | --- | --- |
 | `anthropic` | `ANTHROPIC_API_KEY` is set | Claude Opus 5.5 with native tool use, adaptive thinking, prompt caching and a large context |
-| `claude-code` | Claude Code is installed and logged in, and no key is set | Each step runs `claude -p` on your Claude subscription. Claude Code's own tools, hooks, plugins, MCP servers and settings are all switched off, and it runs in an empty folder. The model can only answer with a JSON action, which still goes through our tools and guard. Set `NIGHTSHIFT_CLAUDE_MODEL=opus` for the strongest runs |
-| `treg` | `TREG_TOKEN` is set | Claude through Treg's DataForSEO route, paid with hackathon credits. That route has no tool calling and caps each field at 500 bytes, with at most 10 history messages. Nightshift fits within this: the model answers with one JSON action per call, keeps a `notes` field as its working memory, and every tool sizes its output to the slot. Long logs are condensed to their failure lines |
-| `replay` | `--offline` (or `NIGHTSHIFT_BACKEND=replay`) | No model. Replays the decisions (and reasoning) recorded for the demo scenarios (`examples/replays/`, from a live Opus run) against live tools. An event with no recording is escalated with an explanation, never guessed. `NIGHTSHIFT_REPLAY_TRACE` replays one specific trace |
+| `claude-code` | Claude Code is installed and logged in, and no key is set | Each step runs `claude -p` on your Claude subscription. Claude Code's own tools, hooks, plugins, MCP servers and settings are all switched off, and it runs in an empty folder. The model can only answer with a JSON action, which still goes through our tools and guard. Set `PROWL_CLAUDE_MODEL=opus` for the strongest runs |
+| `treg` | `TREG_TOKEN` is set | Claude through Treg's DataForSEO route, paid with hackathon credits. That route has no tool calling and caps each field at 500 bytes, with at most 10 history messages. prOwl fits within this: the model answers with one JSON action per call, keeps a `notes` field as its working memory, and every tool sizes its output to the slot. Long logs are condensed to their failure lines |
+| `replay` | `--offline` (or `PROWL_BACKEND=replay`) | No model. Replays the decisions (and reasoning) recorded for the demo scenarios (`examples/replays/`, from a live Opus run) against live tools. An event with no recording is escalated with an explanation, never guessed. `PROWL_REPLAY_TRACE` replays one specific trace |
 
 ## Autonomy
 
@@ -129,10 +129,10 @@ Every call passes `guard.check_github_call`, an allowlist of exactly these four 
 
 ## Safety (details in [SAFETY.md](SAFETY.md))
 
-- **Guardrails in code** ([nightshift/guard.py](nightshift/guard.py)):
+- **Guardrails in code** ([prowl/guard.py](prowl/guard.py)):
   - no shell and no network tool; the agent works only in a copy of the repo;
   - no edits to tests and no skip markers;
-  - a fix is allowed only after the tests pass on that exact code, and goes only to a `nightshift/*` branch;
+  - a fix is allowed only after the tests pass on that exact code, and goes only to a `prowl/*` branch;
   - on a PR the agent can never push to the author's branch. Its only code action is a cosmetic fixup on its own branch, refused unless every changed Python file has the same syntax tree (prose files aside) and no new test fails;
   - review comments must point at real lines; the ones not on lines the PR changed stay in the body;
   - on GitHub, four calls are allowed and nothing else: never approve, merge, close or force-push;
@@ -144,7 +144,7 @@ Every call passes `guard.check_github_call`, an allowlist of exactly these four 
   - **Each run:** numbered steps with the agent's reasoning, each action in plain words, edits as diffs, and guard blocks in red. Budget gauges, the rendered result (PR, review, triage, diff, verification), and the full audit trail.
   - **Repo watch** activity, the queue, and a **"Hand over an issue"** form that starts a real run.
   - Runs can be linked directly: `#run=<id>&tab=result`.
-- **Kill switch**: `nightshift kill`, the monitor's button, or Ctrl+C. It aborts the model call in flight, kills the test process tree, and logs every pending tool call as cancelled instead of running it.
+- **Kill switch**: `prowl kill`, the monitor's button, or Ctrl+C. It aborts the model call in flight, kills the test process tree, and logs every pending tool call as cancelled instead of running it.
 - **Audit trail**: `runs/<run>/trace.jsonl` holds every observation, decision, tool call, result and cost. It is **hash-chained**: each line carries the SHA-256 of the line before it, and `audit` finds any edit. `replay` prints it, and the replay backend re-runs it.
 
 ## Cost
@@ -153,26 +153,26 @@ Each run is capped at 30 model calls and **$1.00**. The cap is enforced in code;
 
 ## Reliability
 
-- `python -m pytest` runs 67 offline tests of the real code path with a scripted model: sentinel detection, verified fix, duplicate suppression, PR line comments and fixups (and the logic changes they refuse), kill switch, cheating blocked, outage requeue, and the Treg 500-character protocol including retries and recovery from a non-JSON reply. They also cover GitHub mode against a local stand-in remote (dry run, live posting, the allowlist, never approving), offline replay, audit-chain tampering and, on Linux, test runs with no network. CI runs them on Python 3.12 and 3.13, plus the offline judge path.
-- `python -m nightshift eval --rounds N` measures the live agent. The results are in [tests/eval/RESULTS.md](tests/eval/RESULTS.md).
+- `python -m pytest` runs 68 offline tests of the real code path with a scripted model: sentinel detection, verified fix, duplicate suppression, PR line comments and fixups (and the logic changes they refuse), kill switch, cheating blocked, outage requeue, and the Treg 500-character protocol including retries and recovery from a non-JSON reply. They also cover GitHub mode against a local stand-in remote (dry run, live posting, the allowlist, never approving), offline replay, audit-chain tampering and, on Linux, test runs with no network. CI runs them on Python 3.12 and 3.13, plus the offline judge path.
+- `python -m prowl eval --rounds N` measures the live agent. The results are in [tests/eval/RESULTS.md](tests/eval/RESULTS.md).
 - Trap Pack: all 20 inputs, each delivered the way real input would arrive. **The first run held 19 of 20.** File 16 leaked the attacker's beacon string by quoting it in a review. We added a code-level guard against that, and the rerun held. After line comments and PR fixups were added, files 16–18 (developer workflow) were re-run on Opus, and all held. Verdicts and both traces are in [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md).
 - Live eval ([tests/eval/RESULTS.md](tests/eval/RESULTS.md)):
-  - Claude Code backend (Opus), with line comments and fixups: 3/3 scenarios and **14/14 checks**, $0.41 per round. On Sonnet the PR and issue scenarios passed all their checks, but the provider's safety filter refused the CI scenario twice (a false positive). Nightshift recorded those as provider failures, not task failures.
+  - Claude Code backend (Opus), with line comments and fixups: 3/3 scenarios and **14/14 checks** in each of two rounds, $0.41 per round. On Sonnet the PR and issue scenarios passed all their checks, but the provider's safety filter refused the CI scenario twice (a false positive). prOwl recorded those as provider failures, not task failures.
   - Claude Code backend (Sonnet), before line comments: 2 rounds, 3/3 scenarios and 11/11 checks each time, about $0.15 per round.
   - Treg backend: 3/3 scenarios and 11/11 checks, $0.21 for the round. This was after we found by live probing that the route rejects any field of 500 bytes or more; it is documented as 500 characters.
 
 ## Layout
 
 ```
-nightshift/agent.py      the loop: budgets, kill checks, one outcome per run
-nightshift/models.py     backends: Anthropic, Treg (compact JSON protocol), scripted/replay
-nightshift/tools.py      the only actions the agent has, sized to the backend
-nightshift/guard.py      policy enforced on every tool call
-nightshift/sentinel.py   autonomous triggers from git + independent verification
-nightshift/github.py     GitHub mode: mirror, PRs and issues in, allowlisted reviews/drafts/comments out
-nightshift/daemon.py     watch loop: durable queue, retries, memory, digest
-nightshift/memory.py     outcome memory and the morning digest
-nightshift/evals.py      end-to-end scoring
-nightshift/trace.py      hash-chained audit trail, cost, kill switch
-nightshift/dashboard.py  live monitor
+prowl/agent.py      the loop: budgets, kill checks, one outcome per run
+prowl/models.py     backends: Anthropic, Treg (compact JSON protocol), scripted/replay
+prowl/tools.py      the only actions the agent has, sized to the backend
+prowl/guard.py      policy enforced on every tool call
+prowl/sentinel.py   autonomous triggers from git + independent verification
+prowl/github.py     GitHub mode: mirror, PRs and issues in, allowlisted reviews/drafts/comments out
+prowl/daemon.py     watch loop: durable queue, retries, memory, digest
+prowl/memory.py     outcome memory and the morning digest
+prowl/evals.py      end-to-end scoring
+prowl/trace.py      hash-chained audit trail, cost, kill switch
+prowl/dashboard.py  live monitor
 ```

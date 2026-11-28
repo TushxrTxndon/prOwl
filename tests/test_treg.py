@@ -4,11 +4,11 @@ import json
 
 import pytest
 
-from nightshift import agent, daemon, trace
-from nightshift.agent import SYSTEM_COMPACT
-from nightshift.demo import make_demo_repo
-from nightshift.models import BackendError, TregBackend, parse_action
-from nightshift.sentinel import Sentinel
+from prowl import agent, daemon, trace
+from prowl.agent import SYSTEM_COMPACT
+from prowl.demo import make_demo_repo
+from prowl.models import BackendError, TregBackend, parse_action
+from prowl.sentinel import Sentinel
 
 
 def dfs_body(text: str, code: int = 20000) -> bytes:

@@ -10,7 +10,7 @@
 - We own the loop so that every tool call passes through our guard, and the kill switch can cancel a model call in flight on any backend.
 
 ## What a judge needs
-Nothing, for the offline path: `setup-demo`, then `watch --offline`. For live runs, one of: Claude Code installed and logged in (no configuration), `TREG_TOKEN`, or `ANTHROPIC_API_KEY` in `.env`. `python -m nightshift doctor` makes one call to prove it works. The demo repo is built locally by `setup-demo`. GitHub mode additionally needs the `gh` CLI, logged in.
+Nothing, for the offline path: `setup-demo`, then `watch --offline`. For live runs, one of: Claude Code installed and logged in (no configuration), `TREG_TOKEN`, or `ANTHROPIC_API_KEY` in `.env`. `python -m prowl doctor` makes one call to prove it works. The demo repo is built locally by `setup-demo`. GitHub mode additionally needs the `gh` CLI, logged in.
 
 ## Trigger → job → result
 - **Triggers** (autonomous):
@@ -19,9 +19,9 @@ Nothing, for the offline path: `setup-demo`, then `watch --offline`. For live ru
   - Issues or webhooks arrive as JSON files in `inbox/`.
   - GitHub mode (`--github owner/repo`): a mirror of the repo is synced every 30 s. Open PRs become local `pr/<n>` branches, which the sentinel reviews with the PR's number and description attached; new issues become `issue` events.
   - Events are written to disk before they run.
-- **Job**: the agent works in a sandbox copy of the repo at the event's exact commit, using `read_event`, `list_files`, `read_file`, `search`, `edit_file` and `run_tests`. On a pull request, `push_fixup` may first commit cosmetic-only changes (same syntax tree, no new test failures) to the agent's own `nightshift/<run>-fixup` branch. It does not end the run.
+- **Job**: the agent works in a sandbox copy of the repo at the event's exact commit, using `read_event`, `list_files`, `read_file`, `search`, `edit_file` and `run_tests`. On a pull request, `push_fixup` may first commit cosmetic-only changes (same syntax tree, no new test failures) to the agent's own `prowl/<run>-fixup` branch. It does not end the run.
 - **Result**: exactly one outcome, and the run ends as soon as it succeeds:
-  - `propose_fix`: a commit on `nightshift/<run>`, allowed only after the tests pass on that exact code. The sentinel then re-runs the suite on the branch in a clean checkout.
+  - `propose_fix`: a commit on `prowl/<run>`, allowed only after the tests pass on that exact code. The sentinel then re-runs the suite on the branch in a clean checkout.
   - `post_report`: a CI diagnosis, PR review or issue triage. A review carries a `verdict` (`request_changes`, `comment` or `approve`) and `findings`: `{path, line, severity, body, suggestion?}`. Each finding is checked against a real line and marked as anchored when it sits in the PR's diff hunks (merge base → head). Results are written as `<kind>.md` for people and `<kind>.json` for the GitHub adapter.
   - `escalate`: a note to a human.
 

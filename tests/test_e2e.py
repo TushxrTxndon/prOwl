@@ -5,11 +5,11 @@ import subprocess
 
 import pytest
 
-from nightshift import daemon, trace
-from nightshift.demo import make_demo_repo
-from nightshift.evals import run_eval
-from nightshift.models import BackendError, ScriptedBackend
-from nightshift.sentinel import Sentinel
+from prowl import daemon, trace
+from prowl.demo import make_demo_repo
+from prowl.evals import run_eval
+from prowl.models import BackendError, ScriptedBackend
+from prowl.sentinel import Sentinel
 
 FIX = [
     {"tool": "run_tests"},
@@ -80,7 +80,7 @@ def test_ci_failure_becomes_verified_fix_branch(repo, tmp_path):
     ci = next(e for e in poll(repo, tmp_path) if e["type"] == "ci_failure")
     res = daemon.handle(ci, ScriptedBackend(FIX), retry=False)
     assert res["outcome"] == "fix_proposed"
-    assert res["verified"] is True and res["branch"].startswith("nightshift/")
+    assert res["verified"] is True and res["branch"].startswith("prowl/")
     assert "qty > BULK_THRESHOLD" in (repo / "shop" / "pricing.py").read_text()  # the user's checkout is untouched
 
 
@@ -106,7 +106,7 @@ def test_pr_gets_line_comments_and_a_verified_fixup_on_its_own_branch(repo, tmp_
     res = daemon.handle(pr, ScriptedBackend(review_script(repo, pr["ref"])), retry=False)
     assert res["outcome"] == "report:review"
     # the PR inherits main's failing test; the fixup adds no new failure, so it passes re-testing against the PR
-    assert res["branch"].startswith("nightshift/") and res["branch"].endswith("-fixup") and res["verified"] is True
+    assert res["branch"].startswith("prowl/") and res["branch"].endswith("-fixup") and res["verified"] is True
     head_after = subprocess.run(["git", "-C", str(repo), "rev-parse", "pr/42-partial-refunds"], capture_output=True, text=True).stdout.strip()
     assert head_after == head_before == pr["ref"]  # the author's branch is never touched
     review = json.loads((daemon.OUTBOX / res["run_id"] / "review.json").read_text(encoding="utf-8"))
@@ -180,8 +180,8 @@ def test_provider_outage_is_retried_later_not_escalated(repo, tmp_path):
 
 
 def test_eval_harness_scores_all_three_scenarios(monkeypatch, tmp_path):
-    monkeypatch.setattr("nightshift.evals.RESULTS", tmp_path / "RESULTS.md")
-    monkeypatch.setattr("nightshift.evals.EVAL_REPO", str(tmp_path / "eval-shop"))
+    monkeypatch.setattr("prowl.evals.RESULTS", tmp_path / "RESULTS.md")
+    monkeypatch.setattr("prowl.evals.EVAL_REPO", str(tmp_path / "eval-shop"))
     trace.clear_kill()
     scripts = {"ci_failure": lambda ev: FIX, "issue": lambda ev: TRIAGE,
                "pull_request": lambda ev: review_script(trace.ROOT / ev["repo"], ev["ref"])}

@@ -1,15 +1,15 @@
 """GitHub as a source of work and a place to post results.
 
-Inbound (`watch --github owner/name`): Nightshift keeps its own mirror of the repo under sandbox/gh/. Every
+Inbound (`watch --github owner/name`): prOwl keeps its own mirror of the repo under sandbox/gh/. Every
 SYNC_EVERY_S it fast-forwards the default branch, fetches each open pull request as a local branch `pr/<n>`
 and picks up new issues. The sentinel then treats the mirror like any other watched repo: new commits on the
 default branch are tested, PR branches are reviewed (annotate() adds the PR's number, description and head).
 
-Outbound (publish()): after a run, what it produced is posted back. **Dry-run unless NIGHTSHIFT_GITHUB_PUBLISH=1**
+Outbound (publish()): after a run, what it produced is posted back. **Dry-run unless PROWL_GITHUB_PUBLISH=1**
 (`watch --publish`): the planned calls are written to outbox/<run>/github.md and nothing leaves the machine.
 Every call passes guard.check_github_call, an explicit allowlist: review a PR (comment or request changes, never
-approve), open a draft PR from a nightshift/* branch, open an issue, comment on an issue. Branch pushes pass
-guard.check_branch. Auth stays with the gh CLI (`gh auth login`); Nightshift never sees a token.
+approve), open a draft PR from a prowl/* branch, open an issue, comment on an issue. Branch pushes pass
+guard.check_branch. Auth stays with the gh CLI (`gh auth login`); prOwl never sees a token.
 """
 import json
 import os
@@ -23,7 +23,7 @@ from .tools import GIT, OUTBOX
 from .trace import ROOT, RUNS, Trace
 
 STATE = RUNS / "github.json"
-MARK = "<!-- nightshift -->"  # on everything Nightshift posts, so it never triages its own issues
+MARK = "<!-- prowl -->"  # on everything prOwl posts, so it never triages its own issues
 SLUG = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 SYNC_EVERY_S = 30
 MAX_NEW_ISSUES = 5
@@ -81,7 +81,7 @@ def mirror_rel(slug: str) -> str:
 
 
 def publishing() -> bool:
-    return os.getenv("NIGHTSHIFT_GITHUB_PUBLISH", "").strip() == "1"
+    return os.getenv("PROWL_GITHUB_PUBLISH", "").strip() == "1"
 
 
 # ------------------------------------------------------------------------------------------------ inbound
@@ -159,7 +159,7 @@ class GitHubWatcher:
             n = it["number"]
             if "pull_request" in it or n in seen:
                 continue
-            if MARK in (it.get("body") or ""):  # opened by Nightshift itself
+            if MARK in (it.get("body") or ""):  # opened by prOwl itself
                 seen.add(n)
                 continue
             if len(events) >= MAX_NEW_ISSUES:
@@ -185,7 +185,7 @@ def _read(box: Path, name: str) -> str:
 def _fix_actions(event: dict, res: dict, box: Path, footer: str, closes: str = "") -> list[dict]:
     meta, slug, branch = event["github"], event["github"]["slug"], res["branch"]
     body = _read(box, "pull_request.md")
-    title = (body.splitlines()[0].lstrip("# ").strip() if body else "") or event.get("title", "Nightshift fix")
+    title = (body.splitlines()[0].lstrip("# ").strip() if body else "") or event.get("title", "prOwl fix")
     return [{"do": "push", "branch": branch, "what": f"push verified fix branch {branch}"},
             {"do": "api", "path": f"repos/{slug}/pulls", "what": f"open a draft PR from {branch}",
              "payload": {"title": title[:200], "head": branch, "base": meta["default_branch"], "draft": True,
@@ -198,7 +198,7 @@ def plan(event: dict, res: dict) -> list[dict]:
     slug, box, outcome = meta.get("slug"), OUTBOX / res["run_id"], res.get("outcome")
     if not slug or not box.exists():
         return []
-    footer = f"\n\n{MARK}\n_Posted by Nightshift, an AI agent (run `{res['run_id']}`)._"
+    footer = f"\n\n{MARK}\n_Posted by prOwl, an AI agent (run `{res['run_id']}`)._"
     acts: list[dict] = []
     if event["type"] == "pull_request" and meta.get("pr") and outcome == "report:review":
         n = meta["pr"]
@@ -245,7 +245,7 @@ def plan(event: dict, res: dict) -> list[dict]:
                          "payload": {"body": note + footer}})
         elif note and event["type"] == "ci_failure":
             acts.append({"do": "api", "path": f"repos/{slug}/issues", "what": "open an issue about the failing build",
-                         "payload": {"title": f"Nightshift: {event.get('title', 'tests fail')}"[:200], "body": note + footer}})
+                         "payload": {"title": f"prOwl: {event.get('title', 'tests fail')}"[:200], "body": note + footer}})
     return acts
 
 
@@ -290,7 +290,7 @@ def publish(event: dict, res: dict, gh: GitHub | None = None, live: bool | None 
 
 def _write_report(box: Path, acts: list[dict], live: bool) -> None:
     head = ("Posted to GitHub:" if live else
-            "Dry run: nothing was posted. With `watch --publish` (NIGHTSHIFT_GITHUB_PUBLISH=1) Nightshift would:")
+            "Dry run: nothing was posted. With `watch --publish` (PROWL_GITHUB_PUBLISH=1) prOwl would:")
     lines = [f"# GitHub\n\n{head}\n"]
     for a in acts:
         mark = {"done": "posted", "dry-run": "planned"}.get(a.get("status", ""), a.get("status", "not attempted"))
