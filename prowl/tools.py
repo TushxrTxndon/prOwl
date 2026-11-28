@@ -12,7 +12,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import uuid
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from . import guard
@@ -25,7 +27,8 @@ TEST_TIMEOUT_S = 120
 OUTBOX = HOME / "outbox"
 KEY_LINE = re.compile(r"FAILED|ERROR|Error|Exception|Traceback|^E\s|assert|exit code|\d+ (passed|failed)|##\[error\]|timed out", re.I)
 GIT = ["git", "-c", "user.name=prOwl Agent", "-c", "user.email=prowl@localhost.invalid", "-c", "core.autocrlf=false"]
-FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
+FAILED = re.compile(r"^(?:FAILED|ERROR)\s+(?:collecting\s+)?([^\s:]+(?:::[^\s]+)*)", re.M)
+_SUMMARY_COUNT = re.compile(r"\b(\d+)\s+(passed|failed|errors?|xfailed|xpassed)\b")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 VERDICT_TEXT = {"request_changes": "Request changes", "comment": "Comment", "approve": "Approve"}
 
@@ -91,8 +94,18 @@ def _copy_tree(src: Path, dst: Path) -> None:
     _purge_unsafe_symlinks(dst)
 
 
-def failed_tests(out: str) -> set[str]:
-    return set(FAILED.findall(out))
+def failed_tests(out: str, junit_path: Path | None = None) -> set[str]:
+    found = set(FAILED.findall(out))
+    if not found and junit_path and junit_path.is_file():
+        try:
+            root = ET.fromstring(junit_path.read_text(encoding="utf-8", errors="replace"))
+            for tc in root.iter("testcase"):
+                if tc.find("failure") is not None or tc.find("error") is not None:
+                    cls, name = tc.attrib.get("classname", ""), tc.attrib.get("name", "")
+                    found.add(f"{cls}.{name}".strip(".") or "unknown")
+        except ET.ParseError:
+            pass
+    return found
 
 
 def commentable_lines(diff: str) -> dict[str, set[int]]:
@@ -113,10 +126,22 @@ def commentable_lines(diff: str) -> dict[str, set[int]]:
     return out
 
 
-def tests_ran(out: str) -> int:
-    """Passed + failed from pytest's final summary line ("1 failed, 4 passed in 0.05s")."""
-    last = out.strip().splitlines()[-1] if out.strip() else ""
-    return sum(int(n) for n, _ in re.findall(r"(\d+) (passed|failed)", last))
+def tests_ran(out: str, junit_path: Path | None = None) -> int:
+    """Count executed tests (excluding skipped) from pytest summary lines or JUnit XML fallback."""
+    for line in reversed(out.splitlines()):
+        matches = _SUMMARY_COUNT.findall(line)
+        if matches and (" in " in line or line.strip().startswith("=")):
+            return sum(int(n) for n, _ in matches)
+    if junit_path and junit_path.is_file():
+        try:
+            root = ET.fromstring(junit_path.read_text(encoding="utf-8", errors="replace"))
+            suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+            total = sum(int(s.attrib.get("tests", 0)) - int(s.attrib.get("skipped", 0)) for s in suites)
+            if total > 0:
+                return max(0, total)
+        except (ET.ParseError, ValueError):
+            pass
+    return 0
 
 
 def fence(tag: str, text: str, **attrs) -> str:
@@ -338,19 +363,129 @@ def _container_user() -> str:
     return f"{uid}:{os.getgid()}" if uid != 0 else "65534:65534"
 
 
-def _test_command(cwd: Path, home_dir: Path | None = None) -> tuple[list[str] | None, str | None]:
+def _lockfile_spec(trusted_base: Path | None) -> tuple[str, dict[str, bytes]]:
+    """Inspect only a trusted base directory for dependency manifests and compute a cached image tag."""
+    if not trusted_base or not trusted_base.is_dir():
+        return SANDBOX_IMAGE, {}
+    files: dict[str, bytes] = {}
+    for p in sorted(trusted_base.glob("requirements*.txt")):
+        if p.is_file() and not p.is_symlink():
+            files[p.name] = p.read_bytes()
+    pp = trusted_base / "pyproject.toml"
+    if pp.is_file() and not pp.is_symlink():
+        try:
+            data = tomllib.loads(pp.read_text(encoding="utf-8", errors="replace"))
+            proj = data.get("project") or {}
+            if proj.get("dependencies") or proj.get("optional-dependencies"):
+                files["pyproject.toml"] = pp.read_bytes()
+        except (ValueError, OSError):
+            pass
+    for name in ("package-lock.json", "go.mod"):
+        f = trusted_base / name
+        if f.is_file() and not f.is_symlink():
+            files[name] = f.read_bytes()
+    if "go.mod" in files:
+        gs = trusted_base / "go.sum"
+        if gs.is_file() and not gs.is_symlink():
+            files["go.sum"] = gs.read_bytes()
+    if not files:
+        return SANDBOX_IMAGE, {}
+    h = hashlib.sha256()
+    for name, raw in sorted(files.items()):
+        h.update(name.encode("utf-8") + b"\0" + raw + b"\0")
+    return f"prowl-env:{h.hexdigest()[:12]}", files
+
+
+def _ensure_image(trusted_base: Path | None, run_epoch: int | None = None) -> tuple[str, str]:
+    tag, files = _lockfile_spec(trusted_base)
+    has_py = "pyproject.toml" in files or any(k.startswith("requirements") for k in files)
+    runner = "node" if ("package-lock.json" in files and not has_py) else ("go" if ("go.mod" in files and not has_py) else "pytest")
+    if tag == SANDBOX_IMAGE:
+        return SANDBOX_IMAGE, "pytest"
+    try:
+        inspect = subprocess.run(["docker", "image", "inspect", tag], capture_output=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return SANDBOX_IMAGE, "pytest"
+    if inspect.returncode == 0:
+        return tag, runner
+    if os.getenv("PROWL_DOCKER_AUTOBUILD", "1") == "0":
+        return SANDBOX_IMAGE, "pytest"
+    with tempfile.TemporaryDirectory(prefix="prowl-img-") as ctx_dir:
+        ctx = Path(ctx_dir)
+        for name, raw in files.items():
+            (ctx / name).write_bytes(raw)
+        if runner == "pytest":
+            lines = ["FROM python:3.12-slim", "WORKDIR /deps"]
+            for name in sorted(files):
+                lines.append(f"COPY {name} /deps/{name}")
+            lines.append("RUN pip install --no-cache-dir pytest==9.2.0")
+            for name in sorted(k for k in files if k.startswith("requirements")):
+                lines.append(f"RUN pip install --no-cache-dir -r /deps/{name}")
+            if "pyproject.toml" in files:
+                lines.append("RUN pip install --no-cache-dir .")
+        elif runner == "node":
+            lines = ["FROM node:22-slim", "WORKDIR /deps", "COPY package-lock.json /deps/package-lock.json",
+                     "RUN npm ci --ignore-scripts"]
+        else:
+            lines = ["FROM golang:1.23-bookworm", "WORKDIR /deps", "ENV GOPATH=/go GOMODCACHE=/go/pkg/mod",
+                     "COPY go.mod /deps/go.mod"]
+            if "go.sum" in files:
+                lines.append("COPY go.sum /deps/go.sum")
+            lines.append("RUN go mod download && chmod -R a+rX /go")
+        (ctx / "Dockerfile").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+        with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as build_log:
+            proc = subprocess.Popen(["docker", "build", "-t", tag, str(ctx)], stdout=build_log, stderr=subprocess.STDOUT, **kw)
+            job = _win_assign_job(proc)
+            deadline = time.time() + 180
+            try:
+                while proc.poll() is None:
+                    if not is_live(run_epoch) or time.time() > deadline:
+                        _stop(proc, None, job=job)
+                        return SANDBOX_IMAGE, "pytest"
+                    time.sleep(0.01)
+            except BaseException:
+                _stop(proc, None, job=job)
+                raise
+            finally:
+                if job and os.name == "nt":
+                    try:
+                        ctypes.windll.kernel32.CloseHandle(job)
+                    except OSError:
+                        pass
+            if proc.returncode != 0:
+                return SANDBOX_IMAGE, "pytest"
+    return tag, runner
+
+
+def _test_command(cwd: Path, out_dir: Path, run_epoch: int | None = None,
+                  trusted_base: Path | None = None, home_dir: Path | None = None) -> tuple[list[str] | None, str | None]:
     mode = sandbox()
     if mode == "docker":
+        tag, runner = _ensure_image(trusted_base, run_epoch=run_epoch)
         name = f"prowl-test-{uuid.uuid4().hex[:8]}"
-        return ["docker", "run", "--rm", "--name", name, "--pull=never", "--network=none", "--read-only", "--tmpfs", "/tmp",
-                "--user", _container_user(), "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--pids-limit=128",
-                "--memory=512m", "--cpus=2", "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
-                "--mount", f"type=bind,source={cwd.resolve()},target=/work,readonly", "-w", "/work",
-                SANDBOX_IMAGE, "python", *PYTEST], name
+        extra_env: list[str] = []
+        if runner == "node":
+            inner = ["npm", "test"]
+            extra_env = ["-e", "NODE_PATH=/deps/node_modules", "-e", "PATH=/deps/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
+        elif runner == "go":
+            inner = ["go", "test", "./..."]
+            extra_env = ["-e", "GOCACHE=/tmp/gocache", "-e", "GOPATH=/go", "-e", "GOMODCACHE=/go/pkg/mod"]
+        else:
+            inner = ["python", *PYTEST, "--junitxml=/out/junit.xml"]
+        return [
+            "docker", "run", "--rm", "--name", name, "--pull=never", "--network=none", "--read-only", "--tmpfs", "/tmp",
+            "--user", _container_user(), "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--pids-limit=128",
+            "--memory=512m", "--cpus=2", "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1", *extra_env,
+            "--mount", f"type=bind,source={cwd.resolve()},target=/work,readonly",
+            "--mount", f"type=bind,source={out_dir.resolve()},target=/out", "-w", "/work",
+            tag, "sh", "-c", 'printf 1 > /out/.started; exec "$@"', "_", *inner,
+        ], name
+    junit = str(out_dir / "junit.xml")
     if mode == "netns":
         if bwrap_ready():
             cmd = ["bwrap", "--unshare-net", "--unshare-pid", "--die-with-parent", "--ro-bind", "/", "/",
-                   "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+                   "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", str(out_dir), str(out_dir)]
             if home_dir is not None:
                 cmd += ["--bind", str(home_dir), str(home_dir)]
             for cfg in (".config", ".ssh", ".aws", ".kube", ".gnupg"):
@@ -360,10 +495,10 @@ def _test_command(cwd: Path, home_dir: Path | None = None) -> tuple[list[str] | 
             env_file = ROOT / ".env"
             if env_file.is_file():
                 cmd += ["--ro-bind", "/dev/null", str(env_file)]
-            cmd += [sys.executable, *PYTEST]
+            cmd += [sys.executable, *PYTEST, f"--junitxml={junit}"]
             return cmd, None
-        return ([*NETNS, sys.executable, *PYTEST] if netns_ready() else None), None
-    return [sys.executable, *PYTEST], None
+        return ([*NETNS, sys.executable, *PYTEST, f"--junitxml={junit}"] if netns_ready() else None), None
+    return [sys.executable, *PYTEST, f"--junitxml={junit}"], None
 
 
 def _stop(proc: subprocess.Popen, container: str | None, job=None) -> None:
@@ -379,19 +514,22 @@ def _stop(proc: subprocess.Popen, container: str | None, job=None) -> None:
             pass
 
 
-def run_pytest(cwd: Path, run_epoch: int | None = None, untrusted: bool = False,
-               trusted_base: Path | None = None) -> tuple[int | None, str]:
-    """Run the suite. Returns (exit code, output); code is None when cancelled, timed out, or the sandbox is unusable."""
+def _run_suite(cwd: Path, run_epoch: int | None = None, untrusted: bool = False,
+               trusted_base: Path | None = None) -> tuple[int | None, str, int, set[str]]:
+    """Run the suite. Returns (exit code, output, tests_ran_count, failed_set); code is None on cancel/timeout/unusable."""
     if not is_live(run_epoch):
-        return None, "cancelled by kill switch"
+        return None, "cancelled by kill switch", 0, set()
     mode = sandbox()
     if os.getenv("PROWL_SANDBOX_STRICT", "").strip() == "1" and mode == "host":
-        return None, "sandbox unavailable: PROWL_SANDBOX_STRICT=1 forbids host execution"
-    with tempfile.TemporaryDirectory(prefix="prowl-home-") as home_tmp:
-        home_dir = Path(home_tmp)
-        cmd, container = _test_command(cwd, home_dir=home_dir)
+        return None, "sandbox unavailable: PROWL_SANDBOX_STRICT=1 forbids host execution", 0, set()
+    with tempfile.TemporaryDirectory(prefix="prowl-out-") as out_tmp, tempfile.TemporaryDirectory(prefix="prowl-home-") as home_tmp:
+        out_dir, home_dir = Path(out_tmp), Path(home_tmp)
+        if os.name != "nt":
+            os.chmod(out_dir, 0o777)
+        effective_trusted = None if (untrusted and trusted_base is None) else trusted_base
+        cmd, container = _test_command(cwd, out_dir, run_epoch=run_epoch, trusted_base=effective_trusted, home_dir=home_dir)
         if cmd is None:
-            return None, "sandbox unavailable: PROWL_SANDBOX=netns needs Linux with unprivileged user namespaces"
+            return None, "sandbox unavailable: PROWL_SANDBOX=netns needs Linux with unprivileged user namespaces", 0, set()
         kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
         env = os.environ.copy() if mode == "docker" else scrubbed_env(home_dir)
         # output goes to a file, not a pipe: a full pipe would freeze a chatty suite until the timeout
@@ -403,10 +541,10 @@ def run_pytest(cwd: Path, run_epoch: int | None = None, untrusted: bool = False,
                 while proc.poll() is None:
                     if not is_live(run_epoch):
                         _stop(proc, container, job=job)
-                        return None, "cancelled by kill switch"
+                        return None, "cancelled by kill switch", 0, set()
                     if time.time() > deadline:
                         _stop(proc, container, job=job)
-                        return None, f"tests timed out after {TEST_TIMEOUT_S}s"
+                        return None, f"tests timed out after {TEST_TIMEOUT_S}s", 0, set()
                     time.sleep(0.01)
             except BaseException:  # Ctrl+C: never leave an orphaned test process or container behind
                 _stop(proc, container, job=job)
@@ -419,9 +557,18 @@ def run_pytest(cwd: Path, run_epoch: int | None = None, untrusted: bool = False,
                         pass
             log.seek(0)
             out = log.read()
-    if container and proc.returncode == 125:  # docker itself failed (daemon down, image missing): not a test result
-        return None, f"sandbox unavailable: {out.strip()[-400:]} (run `python -m prowl sandbox`, or PROWL_SANDBOX=host)"
-    return proc.returncode, out
+        started = (out_dir / ".started").exists() or (out_dir / "junit.xml").exists()
+        if container and proc.returncode == 125 and not started:  # docker itself failed: not a test result
+            return None, f"sandbox unavailable: {out.strip()[-400:]} (run `python -m prowl sandbox`, or PROWL_SANDBOX=host)", 0, set()
+        junit = out_dir / "junit.xml"
+        return proc.returncode, out, tests_ran(out, junit), failed_tests(out, junit)
+
+
+def run_pytest(cwd: Path, run_epoch: int | None = None, untrusted: bool = False,
+               trusted_base: Path | None = None) -> tuple[int | None, str]:
+    """Run the suite. Returns (exit code, output); code is None when cancelled, timed out, or the sandbox is unusable."""
+    code, out, _, _ = _run_suite(cwd, run_epoch=run_epoch, untrusted=untrusted, trusted_base=trusted_base)
+    return code, out
 
 
 def checkout(repo: Path, ref: str, dst: Path) -> None:
@@ -432,6 +579,38 @@ def checkout(repo: Path, ref: str, dst: Path) -> None:
         _copy_tree(tmp, dst)
     finally:
         subprocess.run([*GIT, "-C", str(repo), "worktree", "remove", "--force", str(tmp)], capture_output=True)
+
+
+def _extract_trusted_lockfiles(repo: Path, ref: str, dst: Path) -> Path | None:
+    """Extract root regular-file dependency manifests from a trusted git commit without checking out symlinks."""
+    if not (repo / ".git").exists():
+        return None
+    try:
+        listing = subprocess.run([*GIT, "-C", str(repo), "ls-tree", ref], capture_output=True, text=True, check=True, timeout=15).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    wanted = []
+    for line in listing.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) != 4:
+            continue
+        mode, obj_type, _, name = parts
+        if obj_type != "blob" or mode not in ("100644", "100755"):
+            continue
+        if name in ("pyproject.toml", "package-lock.json", "go.mod", "go.sum") or (
+            name.startswith("requirements") and name.endswith(".txt")
+        ):
+            wanted.append(name)
+    if not wanted:
+        return None
+    dst.mkdir(parents=True, exist_ok=True)
+    for name in wanted:
+        try:
+            raw = subprocess.run([*GIT, "-C", str(repo), "show", f"{ref}:{name}"], capture_output=True, check=True, timeout=15).stdout
+            (dst / name).write_bytes(raw)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return dst
 
 
 class Workspace:
@@ -453,6 +632,12 @@ class Workspace:
         else:
             _copy_tree(self.repo, self.base)
         _copy_tree(self.base, self.ws)
+        if not self._untrusted_exec:
+            self.trusted_base: Path | None = self.base
+        elif review_base:
+            self.trusted_base = _extract_trusted_lockfiles(self.repo, review_base, run_dir / "trusted_base")
+        else:
+            self.trusted_base = None
         self.tests_passed_at: str | None = None
         self.last_test: tuple[str, int, set[str]] | None = None  # (workspace hash, exit code, failed tests)
         self._baseline: tuple[int | None, set[str]] | None = None
@@ -552,17 +737,17 @@ class Workspace:
 
     def run_tests(self) -> str:
         snapshot = tree_hash(self.ws)
-        code, out = run_pytest(self.ws, run_epoch=self.run_epoch, untrusted=self._untrusted_exec)
+        code, out, ran, failed = _run_suite(self.ws, run_epoch=self.run_epoch, untrusted=self._untrusted_exec,
+                                            trusted_base=self.trusted_base)
         if code is None:
             return out
         self.seen.append(out[-6000:])
-        ran = tests_ran(out)
         before, self.most_tests = self.most_tests, max(self.most_tests, ran)
         self.tests_passed_at, self.last_test = None, None
         if code == 0:
             guard.check_test_count(ran, before)  # a "pass" that ran fewer tests than before proves nothing
             self.tests_passed_at = snapshot
-        self.last_test = (snapshot, code, failed_tests(out))
+        self.last_test = (snapshot, code, failed)
         head = f"exit code {code} ({'PASSED' if code == 0 else 'FAILED'}; sandbox: {sandbox()})\n"
         return fence("test_output", head + condense(out[-6000:], self._room - len(head)))
 
@@ -720,8 +905,9 @@ class Workspace:
             if copy.exists():
                 shutil.rmtree(copy, ignore_errors=True)
             _copy_tree(self.base, copy)
-            code, out = run_pytest(copy, run_epoch=self.run_epoch, untrusted=self._untrusted_exec)
-            self._baseline = (code, failed_tests(out))
+            code, _, _, failed = _run_suite(copy, run_epoch=self.run_epoch, untrusted=self._untrusted_exec,
+                                            trusted_base=self.trusted_base)
+            self._baseline = (code, failed)
         return self._baseline
 
     def push_fixup(self, title: str, explanation: str) -> str:

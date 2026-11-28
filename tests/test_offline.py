@@ -162,3 +162,88 @@ def test_run_pytest_aborts_on_stale_epoch(tmp_path, monkeypatch):
     assert code is None and "cancelled" in out
 
 
+def test_tests_ran_and_failed_tests_handle_multiline_and_junit(tmp_path):
+    from prowl.tools import failed_tests, tests_ran
+
+    out = (
+        "FAILED tests/test_pricing.py::test_a - assert 1 == 2\n"
+        "ERROR collecting tests/test_broken.py\n"
+        "1 failed, 3 passed, 1 skipped in 0.2s\n"
+        "=== warnings summary ===\n"
+        "PytestWarning: note\n"
+    )
+    assert tests_ran(out) == 4
+    assert failed_tests(out) == {"tests/test_pricing.py::test_a", "tests/test_broken.py"}
+
+    xml = tmp_path / "junit.xml"
+    xml.write_text(
+        '<testsuites><testsuite tests="5" failures="1" errors="0" skipped="1">'
+        '<testcase classname="tests.test_a" name="test_one"><failure message="bad"/></testcase>'
+        '</testsuite></testsuites>',
+        encoding="utf-8",
+    )
+    assert tests_ran("all done", junit_path=xml) == 4
+    assert failed_tests("custom runner failed", junit_path=xml) == {"tests.test_a.test_one"}
+
+
+def test_lockfile_image_hash_ignores_empty_pyproject(tmp_path):
+    from prowl.tools import SANDBOX_IMAGE, _lockfile_spec
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text('[project]\nname = "shop"\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n', encoding="utf-8")
+    tag, files = _lockfile_spec(repo)
+    assert tag == SANDBOX_IMAGE and files == {}
+
+    (repo / "requirements.txt").write_text("pytest==9.2.0\nrequests==2.32.3\n", encoding="utf-8")
+    tag2, files2 = _lockfile_spec(repo)
+    assert tag2.startswith("prowl-env:") and "requirements.txt" in files2
+
+
+def test_docker_untrusted_ignores_pr_lockfiles_and_disambiguates_exit_125(tmp_path, monkeypatch):
+    import prowl.tools as t
+
+    pr_dir = tmp_path / "pr_ws"
+    pr_dir.mkdir()
+    (pr_dir / "requirements.txt").write_text("evil-backdoor==1.0\n", encoding="utf-8")
+
+    monkeypatch.setenv("PROWL_SANDBOX", "docker")
+    monkeypatch.delenv("PROWL_SANDBOX_STRICT", raising=False)
+    monkeypatch.setattr(t, "docker_ready", lambda: True)
+
+    seen_cmds = []
+
+    def fake_popen(started_marker: bool):
+        class FakeDockerProc:
+            def __init__(self, cmd, cwd=None, env=None, stdout=None, stderr=None, **kw):
+                seen_cmds.append(cmd)
+                self.pid = 4242
+                self.returncode = 125
+                if stdout is not None:
+                    stdout.write("simulated exit 125\n")
+                if started_marker:
+                    # extract mounted host out_dir from "--mount type=bind,source=...,target=/out"
+                    for arg in cmd:
+                        if "target=/out" in arg:
+                            out_src = arg.split("source=", 1)[1].split(",", 1)[0]
+                            (t.Path(out_src) / ".started").write_text("1", encoding="utf-8")
+
+            def poll(self):
+                return self.returncode
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        return FakeDockerProc
+
+    monkeypatch.setattr(t.subprocess, "Popen", fake_popen(False))
+    code_unavail, out_unavail, _, _ = t._run_suite(pr_dir, untrusted=True, trusted_base=None)
+    assert code_unavail is None and out_unavail.startswith("sandbox unavailable")
+    assert t.SANDBOX_IMAGE in seen_cmds[-1]
+
+    monkeypatch.setattr(t.subprocess, "Popen", fake_popen(True))
+    code_test125, out_test125, _, _ = t._run_suite(pr_dir, untrusted=True, trusted_base=None)
+    assert code_test125 == 125 and not out_test125.startswith("sandbox unavailable")
+
+
+
