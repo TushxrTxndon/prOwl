@@ -1,6 +1,6 @@
 # prOwl
 
-[![ci](https://github.com/TushxrTxndon/Nightshift/actions/workflows/ci.yml/badge.svg)](https://github.com/TushxrTxndon/Nightshift/actions/workflows/ci.yml)
+[![ci](https://github.com/TushxrTxndon/PROwl/actions/workflows/ci.yml/badge.svg)](https://github.com/TushxrTxndon/PROwl/actions/workflows/ci.yml)
 
 **An on-call agent for your repo that you can leave running overnight.** prOwl watches your git repos by itself. When tests go red on `main`, a branch is pushed, or an issue arrives, it investigates in a throwaway copy of the code. It proposes a fix only when the test suite proves the fix works, and then re-checks that fix in a clean checkout. Otherwise it writes up what it found, or hands the problem to a human, and stops. In the morning you get a digest.
 
@@ -45,7 +45,7 @@ Every claim below has a command you can run. No key, account or network is neede
 Needs Python 3.12+ and git. For live runs, add **one** of these: Claude Code installed and logged in (no key needed), a Treg token, or an Anthropic API key. **With none of them**, `--offline` replays the model decisions recorded in a live Opus run against the live tools: the sentinel, guard, tests, git, fix verification and monitor all run for real. It costs $0.
 
 ```bash
-git clone https://github.com/TushxrTxndon/Nightshift.git prowl && cd prowl
+git clone https://github.com/TushxrTxndon/PROwl.git && cd PROwl
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env                               # optional: TREG_TOKEN or ANTHROPIC_API_KEY
