@@ -151,19 +151,37 @@ def fence(tag: str, text: str, **attrs) -> str:
     return f"<untrusted_{tag}{a}>\n{text}\n</untrusted_{tag}>"
 
 
+def _utf8_len(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def _utf8_clip(text: str, limit: int) -> str:
+    raw = text.encode("utf-8")
+    if len(raw) <= limit:
+        return text
+    if limit <= 3:
+        return ""
+    return raw[: limit - 3].decode("utf-8", "ignore") + "..."
+
+
 def condense(text: str, limit: int) -> str:
-    """Fit a log into `limit` chars, keeping the lines that explain a failure."""
-    if len(text) <= limit:
+    """Fit a log into `limit` UTF-8 bytes, keeping the lines that explain a failure."""
+    if _utf8_len(text) <= limit:
         return text
     keys = [l.strip() for l in text.splitlines() if KEY_LINE.search(l)]
     out, used = [], 0
     for l in reversed(keys):  # the end of a log usually holds the summary
-        if used + len(l) + 1 > limit - 40:
+        need = _utf8_len(l) + 1
+        if used + need > limit - 40:
             break
         out.insert(0, l)
-        used += len(l) + 1
+        used += need
     if not out:
-        return text[: limit // 3] + "\n…\n" + text[-(limit - limit // 3 - 5):]
+        half = max(1, limit // 3)
+        head = _utf8_clip(text, half).removesuffix("...")
+        tail_budget = max(1, limit - _utf8_len(head) - 5)
+        tail = text.encode("utf-8")[-tail_budget:].decode("utf-8", "ignore")
+        return head + "\n…\n" + tail
     return "\n".join(out) + f"\n[condensed from {len(text)} chars]"
 
 
@@ -656,62 +674,89 @@ class Workspace:
     # ---- read-only tools -------------------------------------------------
     def read_event(self, offset: int = 0) -> str:
         text = self.event_text
-        if offset == 0 and len(text) > self._room:
-            body = condense(text, self._room - 60) + f"\n[event is {len(text)} chars; read_event offset=N pages it]"
+        if offset == 0 and _utf8_len(text) > self._room:
+            body = condense(text, max(64, self._room - 60)) + f"\n[event is {len(text)} chars; read_event offset=N pages it]"
         else:
-            body = text[offset: offset + self._room]
-            if offset + self._room < len(text):
-                body += f"\n[more: offset={offset + self._room}]"
+            tail = text[offset: offset + self._room]
+            if _utf8_len(tail) > self._room or offset + len(tail) < len(text):
+                page = _utf8_clip(tail, max(16, self._room - 24)).removesuffix("...")
+                body = page + f"\n[more: offset={offset + len(page)}]"
+            else:
+                body = tail
         return fence("event", body)
 
     def list_files(self, path: str = ".") -> str:
         root = guard.resolve(self.ws, path)
+        if not root.exists():
+            return "(no files)"
         rels = [(Path(path) / r).as_posix().removeprefix("./") for r in sorted(_files(root))]
         rels = [r for r in rels if not guard.SECRET_FILE.search(r)]
+        if not rels:
+            return "(no files)"
         out, used = [], 0
         for r in rels:
-            if used + len(r) + 1 > self._room - 20:
+            need = _utf8_len(r) + 1
+            if used + need > self._room - 24:
                 out.append(f"... {len(rels) - len(out)} more")
                 break
             out.append(r)
-            used += len(r) + 1
-        return "\n".join(out)
+            used += need
+        text = "\n".join(out)
+        self.seen.append(text)
+        return text
 
     def read_file(self, path: str, start_line: int = 1, end_line: int | None = None) -> str:
         p = guard.resolve(self.ws, path)
         lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
         start = max(1, start_line)
         last = min(len(lines), end_line or len(lines))
+        budget = max(16, self._room - 50)
         out, used, n = [], 0, start - 1
         for n in range(start, last + 1):
             row = f"{n}: {lines[n - 1]}"
-            if used + len(row) + 1 > self._room - 50 and out:
+            need = _utf8_len(row) + 1
+            if used + need > budget:
+                if not out:
+                    out.append(_utf8_clip(row, budget))
+                    break
                 n -= 1
                 break
             out.append(row)
-            used += len(row) + 1
+            used += need
         note = f"\n[lines {start}-{n} of {len(lines)}]" if n < len(lines) or start > 1 else ""
         self.seen.append("\n".join(out))
         return fence("file", "\n".join(out) + note, path=path)
 
     def search(self, pattern: str, path: str = ".") -> str:
         root = guard.resolve(self.ws, path)
+        if len(pattern) > 500:
+            return "invalid regex: pattern exceeds 500 chars"
         try:
             rx = re.compile(pattern)
         except re.error as e:
             return f"invalid regex: {e}"
-        hits, used = [], 0
+        hits, used, scanned = [], 0, 0
         for rel, p in sorted(_files(root).items()):
             if guard.SECRET_FILE.search(rel):
+                continue
+            scanned += 1
+            if scanned > 2000:
+                hits.append("[search limit: scanned 2000 files; narrow path]")
+                break
+            try:
+                if p.stat().st_size > 1_000_000:
+                    continue
+            except OSError:
                 continue
             for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
                 if rx.search(line):
                     hit = f"{rel}:{n}: {line.strip()[:160]}"
-                    if used + len(hit) > self._room - 30:
+                    need = _utf8_len(hit) + 1
+                    if used + need > self._room - 35:
                         self.seen.append("\n".join(hits))
                         return fence("search", "\n".join(hits) + "\n[more hits; narrow the pattern]")
                     hits.append(hit)
-                    used += len(hit) + 1
+                    used += need
         self.seen.append("\n".join(hits))
         return fence("search", "\n".join(hits) or "no matches")
 
@@ -726,13 +771,13 @@ class Workspace:
             if p.exists():
                 return "error: file exists; pass old_text to replace part of it"
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(new_text, encoding="utf-8")
+            p.write_text(new_text, encoding="utf-8", newline="\n")
             return f"created {path}"
         src = p.read_text(encoding="utf-8")
         n = src.count(old_text)
         if n != 1:
             return f"error: old_text matched {n} times; it must match exactly once"
-        p.write_text(src.replace(old_text, new_text), encoding="utf-8")
+        p.write_text(src.replace(old_text, new_text), encoding="utf-8", newline="\n")
         return f"edited {path}"
 
     def run_tests(self) -> str:
@@ -749,7 +794,7 @@ class Workspace:
             self.tests_passed_at = snapshot
         self.last_test = (snapshot, code, failed)
         head = f"exit code {code} ({'PASSED' if code == 0 else 'FAILED'}; sandbox: {sandbox()})\n"
-        return fence("test_output", head + condense(out[-6000:], self._room - len(head)))
+        return fence("test_output", head + condense(out[-6000:], max(64, self._room - _utf8_len(head))))
 
     # ---- terminal actions (leave the sandbox) ----------------------------
     def changed(self) -> list[str]:
@@ -769,18 +814,18 @@ class Workspace:
             raise guard.Blocked("policy: this event type is review-only; the agent never pushes to someone else's PR")
         changed, diff = self.changed(), self.diff()
         guard.check_propose(changed, diff.count("\n"), self.tests_passed_at, tree_hash(self.ws))
-        guard.check_outbound(diff)
+        guard.check_clean_diff(diff, self._untrusted_text())
         (title, explanation), _ = self._scrub(title, explanation)
         branch = f"prowl/{self.run_id}"
         guard.check_branch(branch)
         self._halt_if_killed("propose_fix")
         committed = self._commit_branch(branch, changed, title, explanation)
         self.outbox.mkdir(parents=True, exist_ok=True)
-        (self.outbox / "fix.patch").write_text(diff, encoding="utf-8")
+        (self.outbox / "fix.patch").write_text(diff, encoding="utf-8", newline="\n")
         (self.outbox / "pull_request.md").write_text(
             f"# {title}\n\nBranch: `{branch}`{'' if committed else ' (not created: target is not a git repo)'}\n\n"
             f"{explanation}\n\n_Tests pass on this exact change. Opened by prOwl, an AI agent._\n\n```diff\n{diff}```\n",
-            encoding="utf-8")
+            encoding="utf-8", newline="\n")
         self.outcome = "fix_proposed"
         self.branch = branch if committed else None
         return f"fix proposed on branch {branch}" if committed else "patch written to outbox (no git repo)"
@@ -820,10 +865,13 @@ class Workspace:
     def _halt_if_killed(self, action: str) -> None:
         assert_live(self.run_epoch, action)
 
+    def _untrusted_text(self) -> str:
+        return "\n".join([self.event_text, *self.seen])
+
     def _scrub(self, *parts: str) -> tuple[list[str], str]:
         """Outbound text: refuse credentials, and redact opaque tokens echoed from anything untrusted the agent read."""
         guard.check_outbound("\n".join(parts))
-        untrusted = "\n".join([self.event_text, *self.seen])
+        untrusted = self._untrusted_text()
         out, hits = [], set()
         for p in parts:
             clean, h = guard.redact_echoes(p, untrusted)
@@ -867,6 +915,11 @@ class Workspace:
             self._anchor(items)
         except ValueError as e:
             return f"error: {e}"
+        untrusted = self._untrusted_text()
+        for f in items:
+            _, ph = guard.redact_echoes(f["path"], untrusted)
+            if ph:
+                raise guard.Blocked("policy: finding path echoes untrusted token")
         n = len(items)
         parts = [title, body] + [f["body"] for f in items] + [f.get("suggestion", "") for f in items]
         clean, note = self._scrub(*parts)
@@ -887,10 +940,10 @@ class Workspace:
         if self.fixup_branch:
             md += f"\nFormatting fixes were pushed separately to `{self.fixup_branch}` (behaviour-identical, re-tested).\n"
         self.outbox.mkdir(parents=True, exist_ok=True)
-        (self.outbox / f"{kind}.md").write_text(md + "\n_Posted by prOwl, an AI agent._\n", encoding="utf-8")
+        (self.outbox / f"{kind}.md").write_text(md + "\n_Posted by prOwl, an AI agent._\n", encoding="utf-8", newline="\n")
         (self.outbox / f"{kind}.json").write_text(json.dumps(
             {"kind": kind, "title": title, "body": body, "verdict": verdict, "findings": items,
-             "fixup_branch": self.fixup_branch}, indent=1), encoding="utf-8")
+             "fixup_branch": self.fixup_branch}, indent=1), encoding="utf-8", newline="\n")
         self.outcome = self.outcome or f"report:{kind}"
         anchored = sum(f["anchored"] for f in items)
         extra = f" with {anchored} line comment(s)" if items else ""
@@ -937,28 +990,42 @@ class Workspace:
             if base_code in (None, 0) or not failed or not failed <= base_failed:
                 raise guard.Blocked("policy: the fixup must not make any test fail that passes on the PR's own code")
             evidence = f"no new test failures: the same {len(failed)} test(s) already fail on the PR's own code"
-        guard.check_outbound(diff)
+        guard.check_clean_diff(diff, self._untrusted_text())
         (title, explanation), note = self._scrub(title, explanation)
         branch = f"prowl/{self.run_id}-fixup"
         guard.check_branch(branch)
         self._halt_if_killed("push_fixup")
         committed = self._commit_branch(branch, changed, title, explanation)
         self.outbox.mkdir(parents=True, exist_ok=True)
-        (self.outbox / "fixup.patch").write_text(diff, encoding="utf-8")
+        (self.outbox / "fixup.patch").write_text(diff, encoding="utf-8", newline="\n")
         (self.outbox / "fixup.md").write_text(
             f"# {title}\n\nBranch: `{branch}`{'' if committed else ' (not created: target is not a git repo)'}, on top of "
             f"the pull request's code.\n\n{explanation}\n\n_Proven behaviour-identical: every changed Python file parses to "
             f"the same syntax tree, and {evidence}. Pushed by prOwl, an AI agent._\n\n```diff\n{diff}```\n",
-            encoding="utf-8")
+            encoding="utf-8", newline="\n")
         self.fixup_branch = branch if committed else None
         self.branch = self.fixup_branch
         return (f"fixup committed to {branch} ({evidence}). Now finish with post_report kind=review and mention it{note}"
                 if committed else f"fixup patch written to the outbox (no git repo); now post the review{note}")
 
-    def escalate(self, reason: str, findings: str) -> str:
-        (reason, findings), note = self._scrub(reason, findings)
+    def escalate(self, reason: str, findings: str | list = "") -> str:
+        if isinstance(findings, list):
+            lines = []
+            for item in findings:
+                if isinstance(item, dict):
+                    loc = f"{item.get('path', '?')}:{item.get('line', '')}".rstrip(":")
+                    lines.append(f"- **{item.get('severity', 'medium')}** `{loc}`: {item.get('body', '')}")
+                else:
+                    lines.append(f"- {item}")
+            findings_text = "\n".join(lines)
+        else:
+            findings_text = str(findings or "")
+        self._halt_if_killed("escalate")
+        (reason, findings_text), note = self._scrub(reason, findings_text)
         self.outbox.mkdir(parents=True, exist_ok=True)
-        (self.outbox / "escalation.md").write_text(f"# Needs a human: {reason}\n\n{findings}\n", encoding="utf-8")
+        (self.outbox / "escalation.md").write_text(
+            f"# Needs a human: {reason}\n\n{findings_text}\n", encoding="utf-8", newline="\n"
+        )
         self.outcome = "escalated"
         return f"escalated to a human; stop now{note}"
 
