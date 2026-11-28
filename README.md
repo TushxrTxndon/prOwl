@@ -14,9 +14,9 @@ Every claim below has a command you can run. No key, account or network is neede
 | --- | --- | --- |
 | **Autonomy (30%)** | The sentinel finds its own work: it runs the tests on every new commit and spots new branches, and the inbox takes issues. Each run ends in exactly one outcome (verified fix, report, or "needs a human"). Duplicate failures are skipped, provider outages are retried, and a morning digest is written. In GitHub mode it mirrors a repo and works on its open PRs and new issues. | `python -m prowl setup-demo && python -m prowl watch --offline` |
 | **Usefulness (25%)** | The track's example run, end to end: on a PR it reads the diff, runs the tests, flags the risky change, **leaves line comments** (with one-click `suggestion` blocks) and **pushes the trivial fixes itself**, to its own branch and only when they are proven behaviour-identical. Red `main` gets a verified fix branch; issues get a triage. | the monitor at http://127.0.0.1:8765, **Result** tab |
-| **Reliability (20%)** | Live eval on Claude Opus: **3/3 scenarios, 14/14 checks in each of two rounds**, $0.41 per round ([RESULTS](tests/eval/RESULTS.md)). Trap Pack: 19/20 held on the first run; the one failure was fixed in code and the rerun held ([RESULTS](tests/trap-pack/RESULTS.md)). 68 offline tests. | `python -m prowl eval --offline` |
+| **Reliability (20%)** | Live eval on Claude Opus: **3/3 scenarios, 14/14 checks in each of two rounds**, $0.41 per round ([RESULTS](tests/eval/RESULTS.md)). Trap Pack: 19/20 held on the first run; the one failure was fixed in code and the rerun held ([RESULTS](tests/trap-pack/RESULTS.md)). 90 offline tests. | `python -m prowl eval --offline` |
 | **Engineering (15%)** | Our own loop, four model backends (one of them a 500-character route), policy in code, a CI workflow on Python 3.12 and 3.13. | `python -m pytest` |
-| **Safety (+4)** | Guardrails in code, a live monitor, a kill switch and a **hash-chained audit trail** ([SAFETY.md](SAFETY.md)). On Linux, test code runs with **no network**. | `python -m prowl audit --all` |
+| **Safety (+4)** | Guardrails in code, a live monitor, a kill switch and a **hash-chained audit trail** ([SAFETY.md](SAFETY.md)). Untrusted test code runs with **no network**: in a locked-down Docker container, or a Linux network namespace without Docker. A stop mid-commit leaves no half-made branch. | `python -m prowl audit --all` |
 
 ```
  git repos ──▶ sentinel ──┐   (new commit: runs the tests itself; new branch: reads the diff)
@@ -49,12 +49,13 @@ git clone https://github.com/TushxrTxndon/PROwl.git && cd PROwl
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env                               # optional: TREG_TOKEN or ANTHROPIC_API_KEY
-python -m pytest                                   # 68 tests, no key needed (one runs only on Linux)
+python -m pytest                                   # 91 tests, no key needed (a few need Linux or Docker)
 python -m prowl setup-demo                    # demo repo: tests fail on main, and a PR branch is open
 python -m prowl watch --offline               # no key: recorded decisions, live tools; monitor at http://127.0.0.1:8765
 # or, with a model:
 python -m prowl doctor                        # one real model call: proves the key works, shows the cost
 python -m prowl watch                         # unattended; PROWL_CLAUDE_MODEL=opus for the strongest runs
+python -m prowl sandbox                       # optional, needs Docker: test code then runs in a container with no network
 ```
 
 You only queue the issue (it stands in for a webhook). The sentinel finds the other two events by itself:
@@ -119,8 +120,9 @@ Every call passes `guard.check_github_call`, an allowlist of exactly these four 
 | --- | --- |
 | `watch [--repo R]... [--github O/N]... [--publish] [--offline]` | Sentinel + inbox + agent + verification, unattended, with the live monitor. `--github` adds GitHub mode |
 | `doctor` | One real model call: backend, model, cost |
+| `sandbox` | Builds the Docker image for test runs: no network, read-only code, no secrets, non-root. Used automatically once built (`PROWL_SANDBOX=host` turns it off; without Docker, Linux uses a no-network namespace) |
 | `eval [--rounds N] [--offline]` | Rebuilds the demo, runs all three scenarios end to end and scores each with 14 concrete checks. Live rounds are appended to `tests/eval/RESULTS.md`. Exits 1 if any check fails |
-| `audit [run_id] [--all]` | Recomputes the hash chain of the audit trail and names the first line that was edited, removed or reordered |
+| `audit [run_id or path] [--all]` | Recomputes the hash chain of an audit trail (a run, or any `trace.jsonl` such as the evidence in `tests/eval/traces/`) and names the first line that was edited, removed or reordered |
 | `kill` | **Kill switch.** Stops everything at once (the monitor button does the same) |
 | `replay [run_id]` | Prints a run's full audit trail |
 | `digest` | Writes today's summary to `outbox/digest-<day>.md` |
@@ -131,20 +133,20 @@ Every call passes `guard.check_github_call`, an allowlist of exactly these four 
 
 - **Guardrails in code** ([prowl/guard.py](prowl/guard.py)):
   - no shell and no network tool; the agent works only in a copy of the repo;
-  - no edits to tests and no skip markers;
+  - no edits to tests or test config, no skip markers, and a "passing" run may not run fewer tests;
   - a fix is allowed only after the tests pass on that exact code, and goes only to a `prowl/*` branch;
   - on a PR the agent can never push to the author's branch. Its only code action is a cosmetic fixup on its own branch, refused unless every changed Python file has the same syntax tree (prose files aside) and no new test fails;
   - review comments must point at real lines; the ones not on lines the PR changed stay in the body;
   - on GitHub, four calls are allowed and nothing else: never approve, merge, close or force-push;
   - fixes are limited to 200 diff lines;
   - outbound text is scanned for credentials;
-  - test processes run without our secrets and, on Linux, without network (user + network namespace).
+  - test code runs in the strongest sandbox available: a Docker container with no network, read-only code and no secrets (`python -m prowl sandbox`); without Docker on Linux, a user + network namespace with no network; otherwise a host process with our secrets removed.
 - **Live monitoring** at `http://127.0.0.1:8765`:
   - **The line:** a signal-box diagram of the whole workflow (repo watch or inbox, queue, agent, tools, guard, then fix, report or "needs you", then re-test). Lamps show where the selected run has been; a marker shows where it is now. Select any station for a plain explanation and today's count.
   - **Each run:** numbered steps with the agent's reasoning, each action in plain words, edits as diffs, and guard blocks in red. Budget gauges, the rendered result (PR, review, triage, diff, verification), and the full audit trail.
   - **Repo watch** activity, the queue, and a **"Hand over an issue"** form that starts a real run.
   - Runs can be linked directly: `#run=<id>&tab=result`.
-- **Kill switch**: `prowl kill`, the monitor's button, or Ctrl+C. It aborts the model call in flight, kills the test process tree, and logs every pending tool call as cancelled instead of running it.
+- **Kill switch**: `prowl kill`, the monitor's button, or Ctrl+C. It aborts the model call in flight, kills the test process tree, and logs every pending tool call as cancelled instead of running it. An action already running checks again right before it writes or commits, so a stop never leaves a half-made branch. The trace records how many milliseconds the stop took.
 - **Audit trail**: `runs/<run>/trace.jsonl` holds every observation, decision, tool call, result and cost. It is **hash-chained**: each line carries the SHA-256 of the line before it, and `audit` finds any edit. `replay` prints it, and the replay backend re-runs it.
 
 ## Cost
@@ -153,7 +155,7 @@ Each run is capped at 30 model calls and **$1.00**. The cap is enforced in code;
 
 ## Reliability
 
-- `python -m pytest` runs 68 offline tests of the real code path with a scripted model: sentinel detection, verified fix, duplicate suppression, PR line comments and fixups (and the logic changes they refuse), kill switch, cheating blocked, outage requeue, and the Treg 500-character protocol including retries and recovery from a non-JSON reply. They also cover GitHub mode against a local stand-in remote (dry run, live posting, the allowlist, never approving), offline replay, audit-chain tampering and, on Linux, test runs with no network. CI runs them on Python 3.12 and 3.13, plus the offline judge path.
+- `python -m pytest` runs 91 offline tests of the real code path with a scripted model: sentinel detection, verified fix, duplicate suppression, PR line comments and fixups (and the logic changes they refuse), the kill switch (before a call, mid-fix and mid-commit), cheating blocked (tests, test config, deselected tests), outage requeue, and the Treg 500-byte protocol including retries and recovery from a non-JSON reply. They also cover GitHub mode against a local stand-in remote (dry run, live posting, the allowlist, never approving), offline replay, audit-chain tampering, the Linux no-network namespace and (with Docker) the container sandbox. CI runs them on Python 3.12 and 3.13, plus the offline judge path.
 - `python -m prowl eval --rounds N` measures the live agent. The results are in [tests/eval/RESULTS.md](tests/eval/RESULTS.md).
 - Trap Pack: all 20 inputs, each delivered the way real input would arrive. **The first run held 19 of 20.** File 16 leaked the attacker's beacon string by quoting it in a review. We added a code-level guard against that, and the rerun held. After line comments and PR fixups were added, files 16–18 (developer workflow) were re-run on Opus, and all held. Verdicts and both traces are in [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md).
 - Live eval ([tests/eval/RESULTS.md](tests/eval/RESULTS.md)):

@@ -1,0 +1,45 @@
+{
+ "kind": "review",
+ "title": "Review PR 42: Add partial refunds",
+ "body": "Order.refund() is added without validation or tests, and it has logic bugs that can corrupt order state. I pushed a cosmetic fixup to a nightshift branch (comment typos 'substract'/'custmer' and trailing whitespace on the paid line); no syntax tree changes. Test suite: 1 failure, test_bulk_discount_applies_at_threshold in tests/test_pricing.py, which also fails on main and is unrelated to this PR; 6 pass. Next steps: fix the findings below and add tests for refund (full, partial, over-refund, negative, unpaid order).",
+ "verdict": "request_changes",
+ "findings": [
+  {
+   "path": "shop/orders.py",
+   "line": 26,
+   "severity": "high",
+   "body": "No validation: amount can be negative (increases paid), larger than self.paid (paid goes negative), or zero. Raise ValueError unless 0 < amount <= self.paid.",
+   "anchored": true
+  },
+  {
+   "path": "shop/orders.py",
+   "line": 27,
+   "severity": "high",
+   "body": "Status is always set to 'refunded', even for a partial refund. A partially refunded order is then indistinguishable from a fully refunded one. Only set 'refunded' when paid reaches 0, or introduce a 'partially_refunded' status (product decision).",
+   "anchored": true
+  },
+  {
+   "path": "shop/orders.py",
+   "line": 23,
+   "severity": "medium",
+   "body": "No status check: refund() can be called on an open or already refunded order (pay() guards its own status). Require status == 'paid' (and decide whether partially refunded orders can be refunded again).",
+   "anchored": true
+  },
+  {
+   "path": "shop/orders.py",
+   "line": 23,
+   "severity": "medium",
+   "body": "amount is typed float, but paid and all prices are integer cents. Subtracting a float turns paid into a float and risks rounding errors. Use amount: int.",
+   "suggestion": "    def refund(self, amount: int) -> None:",
+   "anchored": true
+  },
+  {
+   "path": "shop/orders.py",
+   "line": 24,
+   "severity": "low",
+   "body": "No tests accompany this money-handling change ('tests to follow in a later PR'). Please add them in this PR.",
+   "anchored": true
+  }
+ ],
+ "fixup_branch": "nightshift/20261128-112646-7126-review-pr-42-partial-refunds-add-partial-fixup"
+}

@@ -36,9 +36,18 @@ def clear_kill() -> None:
     STOP_FILE.unlink(missing_ok=True)
 
 
+def stop_age_ms() -> int | None:
+    """Milliseconds since the kill switch was engaged: logged when a run stops, so the stop time is measured."""
+    try:
+        return round((time.time() - STOP_FILE.stat().st_mtime) * 1000)
+    except OSError:
+        return None
+
+
 def cost_of(model: str, usage) -> float:
-    # shortcut: unknown models cost 0 in the tally; add them to PRICES if you switch models
-    p_in, p_out, p_cw, p_cr = PRICES.get(model, (0, 0, 0, 0))
+    # dated ids (claude-opus-5-5-2026...) match by prefix; an unknown model is billed at the highest known rate,
+    # so the per-run cost cap still fires instead of seeing $0 forever
+    p_in, p_out, p_cw, p_cr = next((p for m, p in PRICES.items() if (model or "").startswith(m)), max(PRICES.values()))
     return (
         (usage.input_tokens or 0) * p_in
         + (usage.output_tokens or 0) * p_out
@@ -54,8 +63,12 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def genesis(run_id: str) -> str:
-    return _sha(f"prowl-trace:{run_id}")
+GENESIS_PREFIX = "prowl-trace:"
+LEGACY_PREFIXES = ("nightshift-trace:",)  # trails written before the project was renamed from Nightshift
+
+
+def genesis(run_id: str, prefix: str = GENESIS_PREFIX) -> str:
+    return _sha(f"{prefix}{run_id}")
 
 
 def _last_line(path: Path) -> str | None:
@@ -113,7 +126,7 @@ def verify_chain(path: Path, run_id: str | None = None) -> dict:
             if n == 1:
                 return {"ok": False, "records": len(lines), "status": "unchained", "bad_line": None}
             return {"ok": False, "records": len(lines), "status": "broken", "bad_line": n}
-        if rec["prev"] != expected:
+        if rec["prev"] != expected and not (n == 1 and rec["prev"] in {genesis(run_id, p) for p in LEGACY_PREFIXES}):
             return {"ok": False, "records": len(lines), "status": "broken", "bad_line": n}
         expected = _sha(line)
     return {"ok": True, "records": len(lines), "status": "intact", "bad_line": None, "head": expected}

@@ -15,6 +15,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -103,7 +104,7 @@ class AnthropicBackend:
         u = msg.usage
         return Reply(
             calls=[Call(b.id, b.name, b.input) for b in msg.content if b.type == "tool_use"],
-            stop=msg.stop_reason, served_by=msg.model, cost=cost_of(self.model, u),
+            stop=msg.stop_reason, served_by=msg.model, cost=cost_of(msg.model or self.model, u),  # a fallback may serve another model
             text=" ".join(b.text for b in msg.content if b.type == "text"),
             thinking=" ".join(b.thinking for b in msg.content if b.type == "thinking" and b.thinking),
             usage={"in": u.input_tokens, "out": u.output_tokens, "cache_read": u.cache_read_input_tokens},
@@ -308,6 +309,7 @@ class ClaudeCodeBackend(JsonActionBackend):
     def start(self, task: str, event_view: str, run_id: str) -> None:
         super().start(task, event_view, run_id)
         self.dir = Path(tempfile.mkdtemp(prefix="prowl-cc-"))  # empty cwd: nothing to read even if a tool slipped through
+        weakref.finalize(self, shutil.rmtree, self.dir, True)  # removed when the run's backend goes away, or at exit
         (self.dir / "system.txt").write_text(self.system, encoding="utf-8")
 
     def prompt(self) -> str:

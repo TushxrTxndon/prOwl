@@ -10,7 +10,7 @@ from prowl import daemon, models, trace
 from prowl.demo import make_demo_repo
 from prowl.models import ScriptedBackend
 from prowl.sentinel import Sentinel
-from prowl.tools import isolation_prefix, run_pytest
+from prowl.tools import netns_ready, run_pytest, sandbox
 
 from test_e2e import FIX
 
@@ -58,8 +58,9 @@ def test_recorded_demo_replays_exist_for_all_three_scenarios():
     assert kinds == {"ci_failure", "pull_request", "issue"}
 
 
-@pytest.mark.skipif(not isolation_prefix(), reason="network isolation needs Linux user namespaces")
-def test_test_runs_cannot_reach_the_network(tmp_path):
+@pytest.mark.skipif(not netns_ready(), reason="the netns sandbox needs Linux user namespaces")
+def test_netns_sandbox_cannot_reach_the_network(tmp_path, monkeypatch):
+    monkeypatch.setenv("PROWL_SANDBOX", "netns")
     server = socket.socket()
     server.bind(("127.0.0.1", 0))
     server.listen(1)
@@ -71,8 +72,11 @@ def test_test_runs_cannot_reach_the_network(tmp_path):
         "    with pytest.raises(OSError):\n"
         f"        socket.create_connection(('127.0.0.1', {port}), timeout=3)\n", encoding="utf-8")
     code, out = run_pytest(tmp_path)
+    monkeypatch.setenv("PROWL_SANDBOX", "host")
+    host_code, _ = run_pytest(tmp_path)
     server.close()
-    assert code == 0, out  # the host's listening port is unreachable from inside the test run
+    assert code == 0, out  # the host's listening port is unreachable from inside the sandbox
+    assert host_code != 0  # control: the same test on the host reaches it, so the check is real
 
 
 def test_offline_eval_writes_no_evidence_files(tmp_path, monkeypatch):
@@ -83,3 +87,20 @@ def test_offline_eval_writes_no_evidence_files(tmp_path, monkeypatch):
     trace.clear_kill()
     rows = run_eval(1, lambda ev: ScriptedBackend(FIX if ev["type"] == "ci_failure" else TRIAGE), record=False)
     assert rows and not (tmp_path / "RESULTS.md").exists() and not (tmp_path / "traces").exists()
+
+
+def test_auto_picks_the_strongest_sandbox(monkeypatch):
+    import prowl.tools as t
+    monkeypatch.setenv("PROWL_SANDBOX", "auto")
+    for docker, netns, want in ((True, True, "docker"), (False, True, "netns"), (False, False, "host")):
+        monkeypatch.setattr(t, "docker_ready", lambda d=docker: d)
+        monkeypatch.setattr(t, "netns_ready", lambda n=netns: n)
+        assert sandbox() == want
+
+
+def test_a_named_sandbox_that_is_missing_never_falls_back_to_the_host(tmp_path, monkeypatch):
+    import prowl.tools as t
+    monkeypatch.setenv("PROWL_SANDBOX", "netns")
+    monkeypatch.setattr(t, "netns_ready", lambda: False)
+    code, out = run_pytest(tmp_path)
+    assert code is None and out.startswith("sandbox unavailable")

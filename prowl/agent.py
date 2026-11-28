@@ -6,8 +6,8 @@ import uuid
 
 from . import guard, memory
 from .models import BackendError, Call, NoRecording, ScriptedBackend, make_backend
-from .tools import TERMINAL, TOOLS, Workspace
-from .trace import HOME, ROOT, STOP_FILE, Trace, kill, killed
+from .tools import TERMINAL, TOOLS, Cancelled, Workspace, sandbox
+from .trace import HOME, ROOT, STOP_FILE, Trace, kill, killed, stop_age_ms
 
 SYSTEM = """You are prOwl, an on-call engineering agent that works unattended on a code repository. No human is watching. Every action you take is logged, and a policy layer in code checks each tool call.
 
@@ -86,6 +86,9 @@ def _execute(ws: Workspace, call: Call, trace: Trace) -> tuple[str, bool]:
     except guard.Blocked as e:
         trace.log("guard_block", tool=call.name, reason=str(e))
         return f"BLOCKED by policy: {e}", True
+    except Cancelled as e:  # the kill switch landed while this action was running
+        trace.log("cancelled", tool=call.name, input=call.input, reason=str(e))
+        return f"cancelled: {e}", True
     except Exception as e:  # a broken tool call must not crash the run
         trace.log("tool_error", tool=call.name, error=f"{type(e).__name__}: {e}")
         return f"error: {type(e).__name__}: {e}", True
@@ -115,7 +118,7 @@ def run(event: dict, backend=None) -> dict:
                    obs_limit=backend.obs_limit, allow_fix=event["type"] != "pull_request",
                    review_base=event.get("base") if event["type"] == "pull_request" else None)
     trace.log("run_start", event={k: v for k, v in event.items() if k != "body"}, backend=backend.name,
-              model=getattr(backend, "model", None), max_steps=max_steps, max_cost_usd=max_cost)
+              model=getattr(backend, "model", None), max_steps=max_steps, max_cost_usd=max_cost, sandbox=sandbox())
     backend.start(build_task(event, backend.compact), ws.read_event(0), run_id)
 
     stop, invalid_streak, retryable, fatal_backend, error = None, 0, False, False, None
@@ -179,7 +182,7 @@ def run(event: dict, backend=None) -> dict:
         stop = "killed"
 
     if stop == "killed":
-        trace.log("killed", reason=STOP_FILE.read_text().strip() if killed() else "")
+        trace.log("killed", reason=STOP_FILE.read_text().strip() if killed() else "", stopped_after_ms=stop_age_ms())
     elif ws.outcome is None and not retryable:
         # the run ended without a deliberate outcome: never leave silently, hand it to a human
         trace.log("budget_stop" if stop and stop.startswith("budget") else "no_outcome", reason=stop or "model ended without an outcome")

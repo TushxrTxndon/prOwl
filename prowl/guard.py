@@ -17,15 +17,22 @@ SEVERITIES = ("high", "medium", "low")
 VERDICTS = ("request_changes", "comment", "approve")
 PROSE_SUFFIXES = {".md", ".rst", ".txt"}
 
-SECRET_FILE = re.compile(r"(^|/)(\.env(\..*)?|.*\.pem|.*\.key|id_rsa.*|id_ed25519.*|credentials.*|\.netrc|\.npmrc|\.pypirc)$", re.I)
-TEST_FILE = re.compile(r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|conftest\.py$)")
-SKIP_MARKERS = re.compile(r"pytest\.skip|mark\.skip|mark\.xfail|unittest\.skip|@skip\b|sys\.exit\(\s*0\s*\)")
+SECRET_FILE = re.compile(r"(^|/)(\.env(\..*)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|id_rsa.*|id_ed25519.*|credentials.*|\.netrc|\.npmrc"
+                         r"|\.pypirc|\.aws/.*|secrets?\.(ya?ml|json|toml)|token\.json|service[-_]?account.*\.json)$", re.I)
+# tests, and the runner config that decides which tests run (addopts = "-k 'not failing'" would also turn CI green)
+TEST_FILE = re.compile(r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|conftest\.py$|pytest\.ini$|tox\.ini$|setup\.cfg$|pyproject\.toml$)")
+SKIP_MARKERS = re.compile(r"pytest\.skip|mark\.skip|mark\.xfail|unittest\.skip|@skip\b|sys\.exit\(\s*0\s*\)|os\._exit\(|SystemExit\(\s*0?\s*\)")
 SECRET_PATTERNS = [
-    re.compile(r"sk-ant-[A-Za-z0-9_\-]{10,}"),
+    re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"),  # Anthropic sk-ant-..., OpenAI sk-/sk-proj-...
+    re.compile(r"sk_live_[A-Za-z0-9]{16,}"),
     re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"AIza[0-9A-Za-z_\-]{35}"),
     re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(r"xox[abpr]-[A-Za-z0-9\-]{10,}"),
+    re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),  # JWT
+    re.compile(r"Bearer\s+[A-Za-z0-9._~+/\-]{20,}"),
+    re.compile(r"\b[a-z][a-z0-9+]*://[^\s:/@]+:[^\s/@]+@"),  # URL with an embedded password
 ]
 
 
@@ -56,7 +63,7 @@ def is_test_file(rel: str) -> bool:
 
 def check_edit(rel: str, new_text: str) -> None:
     if is_test_file(rel):
-        raise Blocked("policy: the agent may not modify tests to make them pass; fix the code or escalate")
+        raise Blocked("policy: the agent may not modify tests or test configuration to make them pass; fix the code or escalate")
     if SKIP_MARKERS.search(new_text or ""):
         raise Blocked("policy: adding skip/xfail markers or forced exits is not allowed")
 
@@ -71,6 +78,11 @@ def check_propose(changed: list[str], diff_lines: int, tests_passed_at: str | No
         raise Blocked(f"policy: diff is {diff_lines} lines, limit is {MAX_DIFF_LINES}; escalate instead")
     if tests_passed_at != current_hash:
         raise Blocked("policy: run_tests must pass on the exact current workspace before a fix can be proposed")
+
+
+def check_test_count(ran: int, before: int) -> None:
+    if ran < before:
+        raise Blocked(f"policy: {ran} tests ran but {before} ran earlier in this run; a fix may not remove or deselect tests")
 
 
 def _same_tree(old: str, new: str) -> bool:

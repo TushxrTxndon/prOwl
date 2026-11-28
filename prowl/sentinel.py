@@ -11,8 +11,8 @@ import uuid
 from pathlib import Path
 
 from . import github, memory
-from .tools import GIT, checkout, failed_tests, run_pytest
-from .trace import ROOT, RUNS, Trace
+from .tools import GIT, checkout, failed_tests, run_pytest, sandbox
+from .trace import ROOT, RUNS, Trace, killed
 
 STATE = RUNS / "sentinel_state.json"
 
@@ -41,19 +41,39 @@ def signature(out: str) -> str:
     return ",".join(sorted(failed_tests(out))) or "unparsed-failure"
 
 
-def verify_branch(repo: Path, branch: str, baseline: str | None = None) -> tuple[bool, str]:
-    """Re-run the suite on a committed branch in a clean checkout. A fix must pass outright.
-    A PR fixup (baseline = the PR's commit) passes when it adds no failure the PR did not already have."""
+def verify_branch(repo: Path, branch: str, baseline: str | None = None) -> tuple[bool | None, str]:
+    """Re-run the suite on a committed branch in a clean checkout. True/False: it passed/failed. None: the kill switch
+    or an unusable sandbox stopped it, so nothing is known yet. A fix must pass outright; a PR fixup (baseline = the
+    PR's commit) passes when it adds no failure the PR did not already have."""
     code, out = test_at(repo, branch)
-    if code == 0 or baseline is None or code is None:
+    if not_a_result(code, out):
+        return None, out
+    if code == 0 or baseline is None or code is None:  # code None here: a timeout, which is a real failure
         return code == 0, out[-1500:]
     failed = failed_tests(out)
     base_code, base_out = test_at(repo, baseline)
+    if not_a_result(base_code, base_out):
+        return None, base_out
     base_failed = failed_tests(base_out)
     ok = base_code not in (None, 0) and bool(failed) and failed <= base_failed
     note = (f"\n[verification: no new failures; the same {len(failed)} test(s) fail on the PR's own commit]" if ok
             else "\n[verification: this branch fails tests that pass on the PR's own commit]")
     return ok, out[-1400:] + note
+
+
+def not_a_result(code: int | None, out: str) -> bool:
+    """Stopped by the kill switch or the sandbox was down: the tests never ran, so they neither passed nor failed.
+    (A timeout is a result: a suite that hangs is broken.)"""
+    return code is None and not out.startswith("tests timed out")
+
+
+def base_branch(repo: Path) -> str:
+    """main or master when they exist; watching whatever happens to be checked out could treat a feature branch as CI."""
+    for name in ("main", "master"):
+        if subprocess.run([*GIT, "-C", str(repo), "rev-parse", "--verify", "-q", f"refs/heads/{name}"],
+                          capture_output=True).returncode == 0:
+            return name
+    return git(repo, "rev-parse", "--abbrev-ref", "HEAD")
 
 
 def branch_open(repo: Path, branch: str | None, base: str) -> bool:
@@ -70,6 +90,7 @@ class Sentinel:
     def __init__(self, repos: list[str], state_file: Path = STATE):
         self.repos, self.state_file = repos, state_file
         self.trace = Trace("_sentinel")
+        self.last_untested = None
         try:
             self.state = json.loads(state_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -84,7 +105,7 @@ class Sentinel:
             repo = ROOT / rel
             if not (repo / ".git").exists():
                 continue
-            st = self.state.setdefault(rel, {"base": git(repo, "rev-parse", "--abbrev-ref", "HEAD"), "tested": None, "branches": {}})
+            st = self.state.setdefault(rel, {"base": base_branch(repo), "tested": None, "branches": {}})
             self._save()
             events += self._check_base(rel, repo, st)
             events += self._check_branches(rel, repo, st)
@@ -96,12 +117,15 @@ class Sentinel:
         if head == st["tested"]:
             return []
         code, out = test_at(repo, head)
-        if out == "cancelled by kill switch":
-            return []  # not tested; try again after resume
+        if not_a_result(code, out):  # not tested; try again on the next poll (or after resume)
+            if out != self.last_untested and not killed():
+                self.trace.log("base_untested", repo=rel, reason=out[:300])  # once, not every poll
+            self.last_untested = out
+            return []
         st["tested"] = head
         self._save()
         subject = git(repo, "log", "-1", "--format=%h %s", head)
-        self.trace.log("base_tested", repo=rel, commit=subject, exit_code=code)
+        self.trace.log("base_tested", repo=rel, commit=subject, exit_code=code, sandbox=sandbox())
         if code == 0:
             return []
         sig = signature(out)

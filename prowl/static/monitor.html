@@ -502,11 +502,13 @@ function stepsHtml(recs) {
       } else if (r.kind === "tool_error") {
         body += `<p class="blocked"><strong>Action failed.</strong> ${esc(r.error)}</p>`;
       } else if (r.kind === "cancelled") {
-        body += `<p class="blocked"><strong>Cancelled by the kill switch</strong> before it ran: ${esc(actionText(r))}</p>`;
+        body += r.reason
+          ? `<p class="blocked"><strong>Cancelled by the kill switch</strong> while it ran, before anything was written: ${esc(actionText(r))}</p>`
+          : `<p class="blocked"><strong>Cancelled by the kill switch</strong> before it ran: ${esc(actionText(r))}</p>`;
       } else if (r.kind === "skipped") {
         body += `<p class="note">Skipped ${esc(r.tool)}: the run already had its outcome.</p>`;
       } else if (r.kind === "killed") {
-        body += `<p class="note bad">Stopped by the kill switch (${esc(r.reason)}).</p>`;
+        body += `<p class="note bad">Stopped by the kill switch (${esc(r.reason)})${r.stopped_after_ms != null ? `, ${r.stopped_after_ms} ms after it was pressed` : ""}.</p>`;
       } else if (r.kind === "budget_stop" || r.kind === "no_outcome") {
         body += `<p class="note bad">Stopped without a result (${esc(r.reason)}), so it was handed to a human.</p>`;
       } else if (r.kind === "backend_error") {
@@ -514,7 +516,9 @@ function stepsHtml(recs) {
       } else if (r.kind === "run_end") {
         body += `<p class="note ${lampFor(r.outcome) === "ok" ? "good" : ""}">Finished: ${esc(OUTCOME[r.outcome] || r.outcome)}${r.branch ? ` on branch <code>${esc(r.branch)}</code>` : ""}. ${r.steps} steps, ${money(r.total_cost_usd)}.</p>`;
       } else if (r.kind === "independent_verification") {
-        body += `<p class="note ${r.passed ? "good" : "bad"}">Re-tested the branch in a clean checkout: ${r.passed ? "passed" : "failed, so it is marked do-not-merge"}.</p>`;
+        body += r.passed === null
+          ? `<p class="note">The re-test in a clean checkout was stopped by the kill switch. Re-test the branch before merging.</p>`
+          : `<p class="note ${r.passed ? "good" : "bad"}">Re-tested the branch in a clean checkout: ${r.passed ? "passed" : "failed, so it is marked do-not-merge"}.</p>`;
       }
     }
     if (body) html += `<li><div class="n">${n || ""}</div><div>${body}</div></li>`;

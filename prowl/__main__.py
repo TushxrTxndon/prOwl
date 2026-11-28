@@ -33,6 +33,9 @@ def setup_demo() -> None:
     enqueue(json.loads((ROOT / "examples" / "events" / "issue-57.json").read_text(encoding="utf-8")))
     print(f"demo repo ready at {DEMO_REPO}: tests fail on main, and branch {PR_BRANCH} is open for review.")
     print(f"1 issue queued in {INBOX}. The sentinel will find the other two by itself.")
+    from .tools import sandbox
+    if sandbox() == "host":
+        print("Test code runs on this machine with secrets removed. With Docker: python -m prowl sandbox")
     print("Next: python -m prowl watch             (with a model backend, see README)")
     print("  or: python -m prowl watch --offline   (no key, no model: replays recorded decisions against live tools)")
 
@@ -41,6 +44,11 @@ def audit(run_id: str | None, all_runs: bool) -> int:
     """Recompute each trace's hash chain. Exit code 1 if any chain is broken."""
     from .trace import verify_chain
 
+    if run_id and Path(run_id).is_file():  # a trace anywhere, e.g. the committed evidence in tests/eval/traces/
+        r = verify_chain(Path(run_id))
+        where = f" at line {r['bad_line']}: edited, removed or reordered" if r["bad_line"] else ""
+        print(f"{run_id}: {r['status']} ({r['records']} records){where}")
+        return 1 if r["status"] == "broken" else 0
     dirs = sorted(d for d in RUNS.glob("*") if (d / "trace.jsonl").exists())
     if not all_runs:
         dirs = [RUNS / run_id] if run_id else [d for d in dirs if d.name.startswith("2")][-1:]
@@ -99,7 +107,7 @@ def main() -> None:
     for cmd in (w, r):
         cmd.add_argument("--offline", action="store_true", help="no model: replay recorded decisions against live tools")
     au = sub.add_parser("audit", help="verify the hash chain of a run's audit trail (default: latest run)")
-    au.add_argument("run_id", nargs="?")
+    au.add_argument("run_id", nargs="?", help="a run id, or the path of any trace.jsonl")
     au.add_argument("--all", action="store_true", help="every run, the sentinel's log included")
     sub.add_parser("kill", help="kill switch: stop every run immediately")
     sub.add_parser("monitor", help="serve the live monitor only")
@@ -110,6 +118,7 @@ def main() -> None:
     e.add_argument("--offline", action="store_true", help="no model: replay recorded decisions against live tools")
     sub.add_parser("digest", help="write today's digest to outbox/")
     sub.add_parser("doctor", help="make one real model call to check the backend and its cost")
+    sub.add_parser("sandbox", help="build the Docker image that runs test code with no network (then used automatically)")
     t = sub.add_parser("trap", help="run the Agentware Trap Pack and write tests/trap-pack/RESULTS.md")
     t.add_argument("pack", help="path to the folder that contains traps/")
     t.add_argument("--only", help="comma-separated file number prefixes, e.g. 16,17,18")
@@ -158,6 +167,10 @@ def main() -> None:
         print(digest())
     elif a.cmd == "doctor":
         doctor()
+    elif a.cmd == "sandbox":
+        from .tools import SANDBOX_IMAGE, build_sandbox, docker_ready
+        build_sandbox()
+        print(f"{SANDBOX_IMAGE} ready: tests now run in Docker with no network" if docker_ready() else "build failed")
     elif a.cmd == "trap":
         from .trap import run_pack
         run_pack(Path(a.pack), a.only)

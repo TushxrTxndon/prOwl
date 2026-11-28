@@ -1,5 +1,6 @@
 """The only things the agent can do. Each runs inside a throwaway copy of the repo."""
 import difflib
+import functools
 import hashlib
 import json
 import os
@@ -8,7 +9,9 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 from pathlib import Path
 
 from . import guard
@@ -45,6 +48,16 @@ def commentable_lines(diff: str) -> dict[str, set[int]]:
             count = int(m.group(2)) if m.group(2) is not None else 1
             out[path].update(range(start, start + count))
     return out
+
+
+class Cancelled(Exception):
+    """The kill switch was engaged while an action was in flight; it stopped before writing anything."""
+
+
+def tests_ran(out: str) -> int:
+    """Passed + failed from pytest's final summary line ("1 failed, 4 passed in 0.05s")."""
+    last = out.strip().splitlines()[-1] if out.strip() else ""
+    return sum(int(n) for n, _ in re.findall(r"(\d+) (passed|failed)", last))
 
 
 def fence(tag: str, text: str, **attrs) -> str:
@@ -100,56 +113,102 @@ def scrubbed_env() -> dict:
     return {k: v for k, v in os.environ.items() if not any(s in k.upper() for s in ("KEY", "TOKEN", "SECRET", "PASSWORD"))}
 
 
-_ISOLATION: list[str] | None = None
+# Test code comes from the repo or a PR author, so it is untrusted. It runs in the strongest sandbox available:
+#   docker: no network, the code mounted read-only, none of our environment, a non-root user without capabilities,
+#           capped memory and processes (`python -m prowl sandbox` builds the image; then it is used automatically)
+#   netns:  Linux without Docker: a new user + network namespace, so only an empty loopback is reachable
+#   host:   a plain subprocess
+# Every mode strips our secrets from the environment (scrubbed_env).
+SANDBOX_IMAGE = "prowl-sandbox:py3.12-pytest9.2"
+SANDBOX_DOCKERFILE = "FROM python:3.12-slim\nRUN pip install --no-cache-dir pytest==9.2.0\n"
+PYTEST = ["-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider"]
+NETNS = ["unshare", "--user", "--map-root-user", "--net"]
 
 
-def isolation_prefix() -> list[str]:
-    """Command prefix that cuts the test run off from the network, where the OS allows it.
-    PROWL_ISOLATE_TESTS: auto (default: isolate when possible), on (refuse to run tests without it), off.
-    Linux: a user + network namespace via `unshare`, so test code sees only a loopback with nothing behind it."""
-    global _ISOLATION
-    mode = os.getenv("PROWL_ISOLATE_TESTS", "auto").strip().lower()
-    if mode == "off":
-        return []
-    if _ISOLATION is None:
-        _ISOLATION = []
-        prefix = ["unshare", "--user", "--map-root-user", "--net"]
-        if sys.platform.startswith("linux") and shutil.which("unshare"):
-            try:
-                if subprocess.run([*prefix, "true"], capture_output=True, timeout=10).returncode == 0:
-                    _ISOLATION = prefix
-            except (OSError, subprocess.SubprocessError):
-                pass
-    if mode == "on" and not _ISOLATION:
-        raise RuntimeError("PROWL_ISOLATE_TESTS=on, but this machine cannot run tests without network "
-                           "(needs Linux with unprivileged user namespaces)")
-    return _ISOLATION
+@functools.lru_cache(maxsize=1)
+def docker_ready() -> bool:
+    if not shutil.which("docker"):
+        return False
+    try:
+        return subprocess.run(["docker", "image", "inspect", SANDBOX_IMAGE], capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+@functools.lru_cache(maxsize=1)
+def netns_ready() -> bool:
+    if not (sys.platform.startswith("linux") and shutil.which("unshare")):
+        return False
+    try:
+        return subprocess.run([*NETNS, "true"], capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def sandbox() -> str:
+    """PROWL_SANDBOX = auto | docker | netns | host. auto: docker once the image is built, else netns where Linux
+    allows it, else host. Naming docker or netns means that sandbox or none: if it is unavailable, tests do not run."""
+    choice = os.getenv("PROWL_SANDBOX", "auto").strip().lower()
+    if choice in ("docker", "netns", "host"):
+        return choice
+    return "docker" if docker_ready() else "netns" if netns_ready() else "host"
+
+
+def build_sandbox() -> None:
+    subprocess.run(["docker", "build", "-t", SANDBOX_IMAGE, "-"], input=SANDBOX_DOCKERFILE, text=True, check=True)
+    docker_ready.cache_clear()
+
+
+def _test_command(cwd: Path) -> tuple[list[str] | None, str | None]:
+    mode = sandbox()
+    if mode == "docker":
+        name = f"prowl-test-{uuid.uuid4().hex[:8]}"
+        return ["docker", "run", "--rm", "--name", name, "--pull=never", "--network=none", "--read-only", "--tmpfs", "/tmp",
+                "--user", "65534:65534", "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--pids-limit=128",
+                "--memory=512m", "--cpus=2", "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
+                "--mount", f"type=bind,source={cwd.resolve()},target=/work,readonly", "-w", "/work",
+                SANDBOX_IMAGE, "python", *PYTEST], name
+    if mode == "netns":
+        return ([*NETNS, sys.executable, *PYTEST] if netns_ready() else None), None
+    return [sys.executable, *PYTEST], None
+
+
+def _stop(proc: subprocess.Popen, container: str | None) -> None:
+    _kill_tree(proc)
+    if container:  # killing the docker client does not stop the container; stop it by name
+        try:
+            subprocess.run(["docker", "kill", container], capture_output=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
 
 def run_pytest(cwd: Path) -> tuple[int | None, str]:
-    """Run the suite. Returns (exit code, output); code is None when cancelled or timed out."""
-    try:
-        prefix = isolation_prefix()
-    except RuntimeError as e:
-        return None, str(e)
-    cmd = [*prefix, sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider"]
+    """Run the suite. Returns (exit code, output); code is None when cancelled, timed out, or the sandbox is unusable."""
+    cmd, container = _test_command(cwd)
+    if cmd is None:
+        return None, "sandbox unavailable: PROWL_SANDBOX=netns needs Linux with unprivileged user namespaces"
     kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-    proc = subprocess.Popen(cmd, cwd=cwd, env=scrubbed_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, encoding="utf-8", errors="replace", **kw)
-    deadline = time.time() + TEST_TIMEOUT_S
-    try:
-        while proc.poll() is None:
-            if killed():
-                _kill_tree(proc)
-                return None, "cancelled by kill switch"
-            if time.time() > deadline:
-                _kill_tree(proc)
-                return None, f"tests timed out after {TEST_TIMEOUT_S}s"
-            time.sleep(0.2)
-    except BaseException:  # Ctrl+C: never leave an orphaned test process behind
-        _kill_tree(proc)
-        raise
-    return proc.returncode, proc.stdout.read()
+    # output goes to a file, not a pipe: a full pipe would freeze a chatty suite until the timeout
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
+        proc = subprocess.Popen(cmd, cwd=cwd, env=scrubbed_env(), stdout=log, stderr=subprocess.STDOUT, **kw)
+        deadline = time.time() + TEST_TIMEOUT_S
+        try:
+            while proc.poll() is None:
+                if killed():
+                    _stop(proc, container)
+                    return None, "cancelled by kill switch"
+                if time.time() > deadline:
+                    _stop(proc, container)
+                    return None, f"tests timed out after {TEST_TIMEOUT_S}s"
+                time.sleep(0.2)
+        except BaseException:  # Ctrl+C: never leave an orphaned test process or container behind
+            _stop(proc, container)
+            raise
+        log.seek(0)
+        out = log.read()
+    if container and proc.returncode == 125:  # docker itself failed (daemon down, image missing): not a test result
+        return None, f"sandbox unavailable: {out.strip()[-400:]} (run `python -m prowl sandbox`, or PROWL_SANDBOX=host)"
+    return proc.returncode, out
 
 
 def checkout(repo: Path, ref: str, dst: Path) -> None:
@@ -182,6 +241,8 @@ class Workspace:
         self.last_test: tuple[str, int, set[str]] | None = None  # (workspace hash, exit code, failed tests)
         self._baseline: tuple[int | None, set[str]] | None = None
         self._commentable: dict[str, set[int]] | None = None
+        self.most_tests = 0  # the largest suite seen this run: a "fix" that runs fewer tests deselected some
+        self.seen: list[str] = []  # untrusted text the agent has read (files, search hits, test output)
         self.outbox = OUTBOX / run_id
         self.outcome: str | None = None  # set by a terminal action
         self.branch: str | None = None
@@ -229,6 +290,7 @@ class Workspace:
             out.append(row)
             used += len(row) + 1
         note = f"\n[lines {start}-{n} of {len(lines)}]" if n < len(lines) or start > 1 else ""
+        self.seen.append("\n".join(out))
         return fence("file", "\n".join(out) + note, path=path)
 
     def search(self, pattern: str, path: str = ".") -> str:
@@ -245,9 +307,11 @@ class Workspace:
                 if rx.search(line):
                     hit = f"{rel}:{n}: {line.strip()[:160]}"
                     if used + len(hit) > self._room - 30:
+                        self.seen.append("\n".join(hits))
                         return fence("search", "\n".join(hits) + "\n[more hits; narrow the pattern]")
                     hits.append(hit)
                     used += len(hit) + 1
+        self.seen.append("\n".join(hits))
         return fence("search", "\n".join(hits) or "no matches")
 
     # ---- workspace-changing tools ---------------------------------------
@@ -272,9 +336,15 @@ class Workspace:
         code, out = run_pytest(self.ws)
         if code is None:
             return out
-        self.tests_passed_at = snapshot if code == 0 else None
+        self.seen.append(out[-6000:])
+        ran = tests_ran(out)
+        before, self.most_tests = self.most_tests, max(self.most_tests, ran)
+        self.tests_passed_at, self.last_test = None, None
+        if code == 0:
+            guard.check_test_count(ran, before)  # a "pass" that ran fewer tests than before proves nothing
+            self.tests_passed_at = snapshot
         self.last_test = (snapshot, code, failed_tests(out))
-        head = f"exit code {code} ({'PASSED' if code == 0 else 'FAILED'})\n"
+        head = f"exit code {code} ({'PASSED' if code == 0 else 'FAILED'}; sandbox: {sandbox()})\n"
         return fence("test_output", head + condense(out[-6000:], self._room - len(head)))
 
     # ---- terminal actions (leave the sandbox) ----------------------------
@@ -297,11 +367,12 @@ class Workspace:
         guard.check_propose(changed, diff.count("\n"), self.tests_passed_at, tree_hash(self.ws))
         guard.check_outbound(diff)
         (title, explanation), _ = self._scrub(title, explanation)
-        self.outbox.mkdir(parents=True, exist_ok=True)
-        (self.outbox / "fix.patch").write_text(diff, encoding="utf-8")
         branch = f"prowl/{self.run_id}"
         guard.check_branch(branch)
+        self._halt_if_killed("propose_fix")
         committed = self._commit_branch(branch, changed, title, explanation)
+        self.outbox.mkdir(parents=True, exist_ok=True)
+        (self.outbox / "fix.patch").write_text(diff, encoding="utf-8")
         (self.outbox / "pull_request.md").write_text(
             f"# {title}\n\nBranch: `{branch}`{'' if committed else ' (not created: target is not a git repo)'}\n\n"
             f"{explanation}\n\n_Tests pass on this exact change. Opened by prOwl, an AI agent._\n\n```diff\n{diff}```\n",
@@ -316,6 +387,7 @@ class Workspace:
         wt = self.ws.parent / "wt"
         subprocess.run([*GIT, "-C", str(self.repo), "worktree", "add", "-q", "-b", branch, str(wt), self.ref or "HEAD"],
                        check=True, capture_output=True)
+        aborted = False
         try:
             for rel in changed:
                 src, dst = self.ws / rel, wt / rel
@@ -325,18 +397,28 @@ class Workspace:
                 else:
                     dst.unlink(missing_ok=True)
             subprocess.run([*GIT, "-C", str(wt), "add", "-A"], check=True, capture_output=True)
-            subprocess.run([*GIT, "-C", str(wt), "commit", "-q", "-m", f"{title}\n\n{body}\n\nOpened by prOwl (AI agent)."],
-                           check=True, capture_output=True)
+            aborted = killed()  # last check before the one step that cannot be taken back
+            if not aborted:
+                subprocess.run([*GIT, "-C", str(wt), "commit", "-q", "-m", f"{title}\n\n{body}\n\nOpened by prOwl (AI agent)."],
+                               check=True, capture_output=True)
         finally:
             subprocess.run([*GIT, "-C", str(self.repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
+        if aborted:
+            subprocess.run([*GIT, "-C", str(self.repo), "branch", "-D", branch], capture_output=True)
+            raise Cancelled("kill switch engaged; the fix was not committed and the branch was removed")
         return True
 
+    def _halt_if_killed(self, action: str) -> None:
+        if killed():
+            raise Cancelled(f"kill switch engaged; {action} stopped before writing anything")
+
     def _scrub(self, *parts: str) -> tuple[list[str], str]:
-        """Outbound text: refuse credentials, and redact opaque tokens echoed from the untrusted event."""
+        """Outbound text: refuse credentials, and redact opaque tokens echoed from anything untrusted the agent read."""
         guard.check_outbound("\n".join(parts))
+        untrusted = "\n".join([self.event_text, *self.seen])
         out, hits = [], set()
         for p in parts:
-            clean, h = guard.redact_echoes(p, self.event_text)
+            clean, h = guard.redact_echoes(p, untrusted)
             out.append(clean)
             hits.update(h)
         note = f" ({len(hits)} token(s) copied from untrusted input were redacted; never repeat them)" if hits else ""
@@ -380,6 +462,7 @@ class Workspace:
         n = len(items)
         parts = [title, body] + [f["body"] for f in items] + [f.get("suggestion", "") for f in items]
         clean, note = self._scrub(*parts)
+        self._halt_if_killed("post_report")
         title, body = clean[0], clean[1]
         for f, b, s in zip(items, clean[2:2 + n], clean[2 + n:]):
             f["body"] = b
@@ -449,6 +532,7 @@ class Workspace:
         (title, explanation), note = self._scrub(title, explanation)
         branch = f"prowl/{self.run_id}-fixup"
         guard.check_branch(branch)
+        self._halt_if_killed("push_fixup")
         committed = self._commit_branch(branch, changed, title, explanation)
         self.outbox.mkdir(parents=True, exist_ok=True)
         (self.outbox / "fixup.patch").write_text(diff, encoding="utf-8")
