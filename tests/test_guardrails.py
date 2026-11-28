@@ -249,3 +249,45 @@ def test_trails_from_before_the_rename_still_verify_but_forgeries_do_not(tmp_pat
     assert verify_chain(trail(genesis("r1", "nightshift-trace:")))["status"] == "intact"  # written as Nightshift
     assert verify_chain(trail(_sha("anything else")))["status"] == "broken"
     assert verify_chain(trail(genesis("r2")))["status"] == "broken"  # a trail cannot be passed off as another run's
+
+
+def test_kill_epoch_is_monotonic_and_detects_kill_resume_race(tmp_path, monkeypatch):
+    from prowl import trace
+    runs = tmp_path / "runs"
+    monkeypatch.setattr(trace, "RUNS", runs)
+    monkeypatch.setattr(trace, "STOP_FILE", runs / "STOP")
+    monkeypatch.setattr(trace, "KILL_STATE", runs / "kill_state.json")
+    monkeypatch.setattr(trace, "KILL_LOCK", runs / "kill_state.lock")
+
+    e0 = trace.epoch()
+    assert trace.is_live(e0)
+    trace.assert_live(e0, "start")
+
+    e1 = trace.kill("pressed stop")
+    assert e1 > e0 and trace.killed() and not trace.is_live(e0)
+    assert trace.stop_reason() and "pressed stop" in trace.stop_reason()
+    with pytest.raises(trace.Cancelled, match="kill switch"):
+        trace.assert_live(e0, "git push")
+
+    e2 = trace.clear_kill()
+    assert e2 > e1 and not trace.killed()
+    assert not trace.is_live(e0)
+    with pytest.raises(trace.Cancelled, match="epoch changed"):
+        trace.assert_live(e0, "git push")
+    assert trace.is_live(e2)
+
+
+def test_epoch_read_is_lock_free(tmp_path, monkeypatch):
+    from prowl import trace
+    runs = tmp_path / "runs"
+    monkeypatch.setattr(trace, "RUNS", runs)
+    monkeypatch.setattr(trace, "STOP_FILE", runs / "STOP")
+    monkeypatch.setattr(trace, "KILL_STATE", runs / "kill_state.json")
+    monkeypatch.setattr(trace, "KILL_LOCK", runs / "kill_state.lock")
+
+    e0 = trace.epoch()
+    assert e0 == 0 and not (runs / "kill_state.lock").exists()
+    e1 = trace.kill("stop")
+    assert trace.epoch() == e1
+    trace.clear_kill()
+

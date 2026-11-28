@@ -3,17 +3,99 @@
 The trail is hash-chained: each record carries `prev`, the SHA-256 of the line before it (the first record
 chains to a hash of the run id). Editing, deleting or reordering any line breaks the chain, and
 `python -m prowl audit` finds the first line that no longer fits."""
+import contextlib
 import hashlib
+import hmac
 import json
 import os
+import secrets
 import threading
 import time
+import uuid
 from pathlib import Path
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 ROOT = Path(__file__).resolve().parent.parent  # code, examples, demo repos
 HOME = Path(os.getenv("PROWL_HOME", ROOT))  # runtime state: runs/, outbox/, inbox/ (tests point this elsewhere)
 RUNS = HOME / "runs"
 STOP_FILE = RUNS / "STOP"
+KILL_STATE = RUNS / "kill_state.json"
+KILL_LOCK = RUNS / "kill_state.lock"
+_WRITE = threading.RLock()
+
+
+class Cancelled(Exception):
+    """The kill switch was engaged while an action was in flight; it stopped before writing anything."""
+
+
+def _kill_paths() -> tuple[Path, Path, Path]:
+    base = STOP_FILE.parent
+    state = KILL_STATE if KILL_STATE.parent == base else base / "kill_state.json"
+    lock = KILL_LOCK if KILL_LOCK.parent == base else base / "kill_state.lock"
+    return STOP_FILE, state, lock
+
+
+@contextlib.contextmanager
+def _file_lock(lock_path: Path):
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with _WRITE:
+        with lock_path.open("a+b") as f:
+            if os.name == "nt":
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+                try:
+                    yield
+                finally:
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp.write_text(text, encoding="utf-8", newline="\n")
+    try:
+        for i in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if i == 4:
+                    raise
+                time.sleep(0.002)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _read_kill_state(state_path: Path) -> dict:
+    for i in range(5):
+        try:
+            data = json.loads(state_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {"epoch": 0, "killed": False}
+        except PermissionError:
+            if i == 4:
+                return {"epoch": 0, "killed": False}
+            time.sleep(0.002)
+        except (OSError, ValueError):
+            return {"epoch": 0, "killed": False}
+    return {"epoch": 0, "killed": False}
+
+
+def epoch() -> int:
+    _, state_path, _ = _kill_paths()
+    return int(_read_kill_state(state_path).get("epoch", 0))
+
 
 # $ per million tokens: input, output, cache write (5m), cache read
 PRICES = {
@@ -27,13 +109,48 @@ def killed() -> bool:
     return STOP_FILE.exists()
 
 
-def kill(reason: str = "manual") -> None:
-    RUNS.mkdir(exist_ok=True)
-    STOP_FILE.write_text(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {reason}\n")
+def is_live(run_epoch: int | None = None) -> bool:
+    if killed():
+        return False
+    if run_epoch is not None and epoch() != run_epoch:
+        return False
+    return True
 
 
-def clear_kill() -> None:
-    STOP_FILE.unlink(missing_ok=True)
+def assert_live(run_epoch: int | None = None, action: str = "operation") -> None:
+    if killed():
+        raise Cancelled(f"kill switch engaged; {action} stopped before writing anything")
+    if run_epoch is not None:
+        cur = epoch()
+        if cur != run_epoch:
+            raise Cancelled(f"kill epoch changed ({run_epoch} -> {cur}); {action} aborted")
+
+
+def kill(reason: str = "manual") -> int:
+    stop_path, state_path, lock_path = _kill_paths()
+    with _file_lock(lock_path):
+        cur = _read_kill_state(state_path)
+        new_epoch = int(cur.get("epoch", 0)) + 1
+        _atomic_write(stop_path, f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {reason}\n")
+        _atomic_write(state_path, json.dumps({"epoch": new_epoch, "killed": True, "reason": reason, "t": time.time()}))
+        return new_epoch
+
+
+def clear_kill() -> int:
+    stop_path, state_path, lock_path = _kill_paths()
+    with _file_lock(lock_path):
+        cur = _read_kill_state(state_path)
+        new_epoch = int(cur.get("epoch", 0)) + 1
+        _atomic_write(state_path, json.dumps({"epoch": new_epoch, "killed": False, "t": time.time()}))
+        stop_path.unlink(missing_ok=True)
+        return new_epoch
+
+
+def stop_reason() -> str | None:
+    try:
+        return STOP_FILE.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
 
 
 def stop_age_ms() -> int | None:
@@ -54,9 +171,6 @@ def cost_of(model: str, usage) -> float:
         + (getattr(usage, "cache_creation_input_tokens", 0) or 0) * p_cw
         + (getattr(usage, "cache_read_input_tokens", 0) or 0) * p_cr
     ) / 1_000_000
-
-
-_WRITE = threading.Lock()
 
 
 def _sha(text: str) -> str:
