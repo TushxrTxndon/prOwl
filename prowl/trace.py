@@ -100,9 +100,27 @@ def epoch() -> int:
 # $ per million tokens: input, output, cache write (5m), cache read
 PRICES = {
     "claude-opus-5-5": (4.00, 20.00, 5.00, 0.20),
+    "claude-opus-5": (4.00, 20.00, 5.00, 0.20),
+    "claude-fable-5-2": (3.00, 15.00, 3.75, 0.15),
     "claude-sonnet-5-5": (2.00, 10.00, 2.50, 0.10),
     "claude-haiku-5-5": (0.10, 0.50, 0.125, 0.01),
+    "claude-opus-4": (15.00, 75.00, 18.75, 1.50),
+    "claude-sonnet-4": (3.00, 15.00, 3.75, 0.30),
+    "claude-haiku-4": (0.80, 4.00, 1.00, 0.08),
+    "claude-3-5-sonnet": (3.00, 15.00, 3.75, 0.30),
+    "claude-3-5-haiku": (0.80, 4.00, 1.00, 0.08),
+    "gpt-5": (2.00, 10.00, 0.0, 0.50),
+    "gpt-4.1-mini": (0.40, 1.60, 0.0, 0.10),
+    "gpt-4.1": (2.00, 8.00, 0.0, 0.50),
+    "gpt-4o-mini": (0.15, 0.60, 0.0, 0.075),
+    "gpt-4o": (2.50, 10.00, 0.0, 1.25),
+    "o3-mini": (1.10, 4.40, 0.0, 0.55),
+    "o3": (2.00, 8.00, 0.0, 0.50),
+    "gemini-2.5-flash": (0.15, 0.60, 0.0, 0.0375),
+    "gemini-2.5-pro": (1.25, 10.00, 0.0, 0.3125),
+    "gemini-2.0-flash": (0.10, 0.40, 0.0, 0.025),
 }
+_PRICES_BY_LEN = sorted(PRICES.items(), key=lambda kv: len(kv[0]), reverse=True)
 
 
 def killed() -> bool:
@@ -161,16 +179,25 @@ def stop_age_ms() -> int | None:
         return None
 
 
-def cost_of(model: str, usage) -> float:
-    # dated ids (claude-opus-5-5-2026...) match by prefix; an unknown model is billed at the highest known rate,
-    # so the per-run cost cap still fires instead of seeing $0 forever
-    p_in, p_out, p_cw, p_cr = next((p for m, p in PRICES.items() if (model or "").startswith(m)), max(PRICES.values()))
-    return (
-        (usage.input_tokens or 0) * p_in
-        + (usage.output_tokens or 0) * p_out
-        + (getattr(usage, "cache_creation_input_tokens", 0) or 0) * p_cw
-        + (getattr(usage, "cache_read_input_tokens", 0) or 0) * p_cr
-    ) / 1_000_000
+def _tok(usage, *names: str) -> int:
+    for name in names:
+        val = usage.get(name) if isinstance(usage, dict) else getattr(usage, name, None)
+        if val is not None:
+            return int(val)
+    return 0
+
+
+def cost_of(model: str, usage, free: bool = False) -> float:
+    if free:
+        return 0.0
+    # dated ids (claude-opus-5-5-2026...) match by longest prefix; unknown models bill at the highest rate
+    p_in, p_out, p_cw, p_cr = next((p for m, p in _PRICES_BY_LEN if (model or "").startswith(m)), max(PRICES.values()))
+    in_tok = _tok(usage, "input_tokens", "prompt_tokens")
+    out_tok = _tok(usage, "output_tokens", "completion_tokens")
+    cw_tok = _tok(usage, "cache_creation_input_tokens")
+    details = usage.get("prompt_tokens_details") if isinstance(usage, dict) else getattr(usage, "prompt_tokens_details", None)
+    cr_tok = _tok(usage, "cache_read_input_tokens", "cached_tokens") or (_tok(details, "cached_tokens") if details else 0)
+    return (in_tok * p_in + out_tok * p_out + cw_tok * p_cw + cr_tok * p_cr) / 1_000_000
 
 
 def _sha(text: str) -> str:
@@ -203,6 +230,56 @@ def _last_line(path: Path) -> str | None:
             chunk *= 4
 
 
+def _trace_key_path() -> Path:
+    if os.getenv("PROWL_TRACE_KEY"):
+        return Path(os.environ["PROWL_TRACE_KEY"])
+    if HOME.resolve() != ROOT.resolve():
+        return HOME / ".trace.key"
+    return Path.home() / ".config" / "prowl" / "trace.key"
+
+
+def _parse_trace_key(kp: Path) -> bytes | None:
+    try:
+        raw = kp.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    try:
+        return bytes.fromhex(raw)
+    except ValueError:
+        return raw.encode("utf-8")
+
+
+def _read_existing_trace_key() -> bytes | None:
+    return _parse_trace_key(_trace_key_path())
+
+
+def _trace_key() -> bytes:
+    kp = _trace_key_path()
+    with _file_lock(kp.with_suffix(".lock")):
+        existing = _parse_trace_key(kp)
+        if existing is not None:
+            return existing
+        kp.parent.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            try:
+                os.chmod(kp.parent, 0o700)
+            except OSError:
+                pass
+        secret = secrets.token_hex(32)
+        _atomic_write(kp, secret + "\n")
+        if os.name != "nt":
+            os.chmod(kp, 0o600)
+        return bytes.fromhex(secret)
+
+
+def _record_sig(rec: dict, key: bytes) -> str:
+    unsigned = {k: v for k, v in rec.items() if k != "sig"}
+    canonical = json.dumps(unsigned, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
+    return hmac.new(key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 class Trace:
     def __init__(self, run_id: str):
         self.run_id = run_id
@@ -213,37 +290,64 @@ class Trace:
         self.step = 0
 
     def log(self, kind: str, **data) -> None:
-        with _WRITE:  # the chain head is re-read from disk, so several Trace objects for one run stay in one chain
+        key = _trace_key()
+        with _file_lock(self.path.with_suffix(".lock")):  # serializes chain head updates across threads/processes
             last = _last_line(self.path)
-            rec = {"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "run": self.run_id, "step": self.step,
-                   "kind": kind, "cost_usd": round(self.cost, 4), **data,
-                   "prev": _sha(last) if last else genesis(self.run_id)}
+            raw_rec = {"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "run": self.run_id, "step": self.step,
+                       "kind": kind, "cost_usd": round(self.cost, 4), **data,
+                       "prev": _sha(last) if last else genesis(self.run_id)}
+            rec = json.loads(json.dumps(raw_rec, default=str))
+            rec["sig"] = _record_sig(rec, key)
             with self.path.open("a", encoding="utf-8", newline="\n") as f:  # same bytes on every OS: the chain hashes lines
                 f.write(json.dumps(rec, default=str) + "\n")
         _echo(rec)
 
 
-def verify_chain(path: Path, run_id: str | None = None) -> dict:
-    """Recompute the hash chain. Returns {"ok", "records", "status", "bad_line"}.
-    status: "intact", "broken" (a line was edited, removed or reordered), "unchained" (written before chaining existed)."""
+def verify_chain(path: Path, run_id: str | None = None, strict: bool = False) -> dict:
+    """Recompute the hash chain (and HMAC signatures when present).
+    Returns {"ok", "records", "status", "bad_line", "signed"}.
+    status: "intact", "broken" (a line was edited, removed, reordered, or forged), "unchained", or "empty"."""
     lines = [l for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
     if not lines:
-        return {"ok": False, "records": 0, "status": "empty", "bad_line": None}
-    run_id = run_id or json.loads(lines[0]).get("run")
+        return {"ok": False, "records": 0, "status": "empty", "bad_line": None, "signed": False}
+    try:
+        first_obj = json.loads(lines[0])
+    except ValueError:
+        return {"ok": False, "records": len(lines), "status": "broken", "bad_line": 1, "signed": False}
+    if not isinstance(first_obj, dict):
+        return {"ok": False, "records": len(lines), "status": "broken", "bad_line": 1, "signed": False}
+    run_id = run_id or first_obj.get("run")
     expected = genesis(run_id)
+    parsed: list[dict] = []
+    saw_signed: bool | None = None
     for n, line in enumerate(lines, 1):
         try:
             rec = json.loads(line)
         except ValueError:
-            return {"ok": False, "records": len(lines), "status": "broken", "bad_line": n}
-        if "prev" not in rec:
+            return {"ok": False, "records": len(lines), "status": "broken", "bad_line": n, "signed": False}
+        if not isinstance(rec, dict) or "prev" not in rec:
             if n == 1:
-                return {"ok": False, "records": len(lines), "status": "unchained", "bad_line": None}
-            return {"ok": False, "records": len(lines), "status": "broken", "bad_line": n}
+                return {"ok": False, "records": len(lines), "status": "unchained", "bad_line": None, "signed": False}
+            return {"ok": False, "records": len(lines), "status": "broken", "bad_line": n, "signed": False}
         if rec["prev"] != expected and not (n == 1 and rec["prev"] in {genesis(run_id, p) for p in LEGACY_PREFIXES}):
-            return {"ok": False, "records": len(lines), "status": "broken", "bad_line": n}
+            return {"ok": False, "records": len(lines), "status": "broken", "bad_line": n, "signed": False}
+        has_sig = isinstance(rec.get("sig"), str) and bool(rec.get("sig"))
+        if saw_signed is None:
+            saw_signed = has_sig
+        elif has_sig != saw_signed:
+            return {"ok": False, "records": len(lines), "status": "broken", "bad_line": n, "signed": False}
+        parsed.append(rec)
         expected = _sha(line)
-    return {"ok": True, "records": len(lines), "status": "intact", "bad_line": None, "head": expected}
+    signed = bool(saw_signed)
+    if signed:
+        key = _read_existing_trace_key()
+        if key is None:
+            return {"ok": False, "records": len(lines), "status": "broken", "bad_line": 1, "signed": False}
+        for n, rec in enumerate(parsed, 1):
+            if not hmac.compare_digest(rec["sig"], _record_sig(rec, key)):
+                return {"ok": False, "records": len(lines), "status": "broken", "bad_line": n, "signed": False}
+    ok = signed if strict else True
+    return {"ok": ok, "records": len(lines), "status": "intact", "bad_line": None, "head": expected, "signed": signed}
 
 
 COLORS = {"guard_block": "31", "killed": "31;1", "budget_stop": "33", "run_end": "32;1", "tool_call": "36", "model": "35"}
@@ -251,7 +355,7 @@ COLORS = {"guard_block": "31", "killed": "31;1", "budget_stop": "33", "run_end":
 
 def _echo(rec: dict) -> None:
     kind = rec["kind"]
-    detail = {k: v for k, v in rec.items() if k not in ("t", "run", "step", "kind", "cost_usd", "prev")}
+    detail = {k: v for k, v in rec.items() if k not in ("t", "run", "step", "kind", "cost_usd", "prev", "sig")}
     text = json.dumps(detail, default=str)
     if len(text) > 220:
         text = text[:220] + "…"
@@ -264,5 +368,5 @@ def replay(run_id: str) -> None:
         rec = json.loads(line)
         print(f"--- [{rec['step']}] {rec['t']} {rec['kind']} (${rec['cost_usd']})")
         for k, v in rec.items():
-            if k not in ("t", "run", "step", "kind", "cost_usd", "prev"):
+            if k not in ("t", "run", "step", "kind", "cost_usd", "prev", "sig"):
                 print(f"  {k}: {v}")

@@ -291,3 +291,63 @@ def test_epoch_read_is_lock_free(tmp_path, monkeypatch):
     assert trace.epoch() == e1
     trace.clear_kill()
 
+
+def test_hmac_audit_trail_catches_full_rewrite_and_preserves_legacy(tmp_path, monkeypatch):
+    import json as _json
+    from prowl import trace
+
+    key_file = tmp_path / "outside" / "trace.key"
+    monkeypatch.setenv("PROWL_TRACE_KEY", str(key_file))
+    t = trace.Trace("hmac-test")
+    t.log("run_start", backend="scripted")
+    t.log("model", text="checking")
+    t.log("run_end", outcome="escalated")
+
+    assert key_file.exists() and trace.ROOT not in key_file.parents
+    r = trace.verify_chain(t.path)
+    assert r["status"] == "intact" and r["ok"] is True and r["signed"] is True
+
+    # Read-only verify_chain must fail without creating a key if the key file is missing
+    missing_key = tmp_path / "outside" / "missing.key"
+    monkeypatch.setenv("PROWL_TRACE_KEY", str(missing_key))
+    no_key = trace.verify_chain(t.path)
+    assert no_key["status"] == "broken" and no_key["bad_line"] == 1 and no_key["signed"] is False
+    assert not missing_key.exists()
+
+    monkeypatch.setenv("PROWL_TRACE_KEY", str(key_file))
+    lines = [_json.loads(l) for l in t.path.read_text(encoding="utf-8").splitlines()]
+    lines[1]["text"] = "forged"
+    raw_lines = [_json.dumps(lines[0])]
+    prev = trace._sha(raw_lines[0])
+    for rec in lines[1:]:
+        rec["prev"] = prev
+        s = _json.dumps(rec)
+        raw_lines.append(s)
+        prev = trace._sha(s)
+    t.path.write_text("\n".join(raw_lines) + "\n", encoding="utf-8")
+    forged = trace.verify_chain(t.path)
+    assert forged["status"] == "broken" and forged["bad_line"] == 2 and forged["signed"] is False
+
+    unsigned_lines, prev = [], trace.genesis("legacy1")
+    for i in range(2):
+        rec = {"run": "legacy1", "kind": "note", "i": i, "prev": prev}
+        s = _json.dumps(rec)
+        unsigned_lines.append(s)
+        prev = trace._sha(s)
+    leg = tmp_path / "legacy.jsonl"
+    leg.write_text("\n".join(unsigned_lines) + "\n", encoding="utf-8")
+    assert trace.verify_chain(leg)["status"] == "intact"
+    assert trace.verify_chain(leg)["ok"] is True and trace.verify_chain(leg)["signed"] is False
+    assert trace.verify_chain(leg, strict=True)["ok"] is False
+
+
+def test_cost_of_supports_dicts_longest_prefix_and_free_local():
+    from prowl.trace import cost_of
+    c_mini = cost_of("gpt-4o-mini", {"prompt_tokens": 1_000_000, "completion_tokens": 0})
+    c_full = cost_of("gpt-4o", {"prompt_tokens": 1_000_000, "completion_tokens": 0})
+    assert c_mini < c_full and c_mini == pytest.approx(0.15)
+    assert cost_of("claude-opus-5", {"input_tokens": 1_000_000, "output_tokens": 0}) == pytest.approx(4.00)
+    assert cost_of("gpt-4o-mini", {"prompt_tokens": 0, "completion_tokens": 0, "prompt_tokens_details": {"cached_tokens": 1_000_000}}) == pytest.approx(0.075)
+    assert cost_of("llama3.2", {"prompt_tokens": 500_000, "completion_tokens": 500_000}, free=True) == 0.0
+
+
