@@ -4,7 +4,7 @@
 
 **The night shift for small teams with no on-call rota.** When `main` goes red at 2 a.m., a pull request waits a day for its first review, or an issue lands with nobody to read it, prOwl picks it up by itself. It reproduces the problem in a sandbox with no network, fixes or reviews it, proves the result with tests, and leaves it on GitHub for a person to merge. It never merges, never approves, never touches the author's branch, and one button stops it mid-step.
 
-[Explore the recorded pull request review](https://tushxrtxndon.github.io/prOwl/site/) · Agentware 2026 · Developer Workflow track · MIT
+[Watch the 2:28 demo](docs/demo.mp4) · [Explore the recorded pull request review](https://tushxrtxndon.github.io/prOwl/site/) · Agentware 2026 · Developer Workflow track · MIT
 
 ![A recorded GitHub pull request review with its published verdict, draft fixup, and six-stage timeline](docs/walkthrough.png)
 
