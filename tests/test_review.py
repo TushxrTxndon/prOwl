@@ -139,3 +139,36 @@ def test_budget_handoff_keeps_measured_review_evidence(tmp_path, monkeypatch):
     box = daemon.OUTBOX / result["run_id"]
     assert "Evidence gathered before stopping" in (box / "escalation.md").read_text(encoding="utf-8")
     assert not (box / "review.json").exists()
+
+
+def test_anchor_handles_crlf_unnormalized_paths_and_unanchored_source_lines(tmp_path):
+    trace.clear_kill()
+    repo = tmp_path / "crlf"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "shop").mkdir()
+    (repo / "shop" / "untouched.py").write_bytes(b"def helper():\r\n    return 1\r\n")
+    (repo / "shop" / "calc.py").write_bytes(b"def add(a, b):\r\n    return a + b\r\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "base")
+    base = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-qc", "pr")
+    (repo / "shop" / "calc.py").write_bytes(b"def add(a, b):\r\n    return a - b\r\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "bug")
+    head = git(repo, "rev-parse", "HEAD")
+
+    ws = tools.Workspace(repo, tmp_path / "run", "crlf-review", ref=head, review_base=base, allow_fix=False)
+    # No-op suggestion on a CRLF line must be rejected even with LF-normalized replacement
+    noop = {"path": "shop/./calc.py", "line": 2, "severity": "high", "body": "bad", "suggestion": "    return a - b"}
+    assert "identical to the original" in ws.post_report("review", "CRLF", "Body", findings=[noop])
+
+    anchored = {"path": "shop/./calc.py", "line": 2, "severity": "high", "body": "subtracts", "suggestion": "    return a + b"}
+    unanchored = {"path": "shop\\untouched.py", "line": 2, "severity": "low", "body": "context note"}
+    msg = ws.post_report("review", "CRLF", "Body", findings=[anchored, unanchored])
+    assert "1 line comment" in msg and "not on lines this change touched" in msg
+    saved = json.loads((ws.outbox / "review.json").read_text(encoding="utf-8"))["findings"]
+    assert saved[0]["path"] == "shop/calc.py" and saved[0]["anchored"] is True
+    assert saved[0]["source_line"] == "    return a - b"
+    assert saved[1]["path"] == "shop/untouched.py" and saved[1]["anchored"] is False
+    assert saved[1]["source_line"] == "    return 1"

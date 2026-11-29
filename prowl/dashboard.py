@@ -9,6 +9,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 
 from . import github, guard
 from .presentation import review_overview
@@ -116,7 +117,7 @@ def delivery_state(actions: list[dict]) -> str | None:
 
 def _runs() -> list[dict]:
     runs = []
-    for path in sorted(RUNS.glob("2*/trace.jsonl"), reverse=True):
+    for path in sorted((p for p in RUNS.glob("*/trace.jsonl") if not p.parent.name.startswith("_")), reverse=True):
         try:
             revision = _revision(path)
             summary = _summary(path, revision)
@@ -141,10 +142,7 @@ def _watcher() -> dict:
 
 
 def _allowed_repos() -> list[str]:
-    repos = list(_watcher().get("repos") or [])
-    if (ROOT / "sandbox" / "shop-api" / ".git").is_dir() and "sandbox/shop-api" not in repos:
-        repos.append("sandbox/shop-api")
-    return repos
+    return list(_watcher().get("repos") or [])
 
 
 def _pending() -> list[dict]:
@@ -332,8 +330,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/state":
             return self._send(state())
         m = re.fullmatch(r"/api/run\?id=(.+)", self.path)
-        if m and _safe_run_dir(m.group(1)):
-            return self._send(run_detail(m.group(1)))
+        if m:
+            run_id = unquote(m.group(1))
+            if _safe_run_dir(run_id):
+                return self._send(run_detail(run_id))
         self._send({"error": "not found"}, code=404)
 
     def do_POST(self):
@@ -345,7 +345,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/resume":
             return self._send({"killed": False, "epoch": clear_kill()})
         if self.path in ("/api/issue", "/api/approve"):
-            if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
                 return self._send({"error": "send JSON"}, code=415)
             try:
                 body = self._read_json()

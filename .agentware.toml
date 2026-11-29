@@ -1,2 +1,2 @@
 track = "Developer Workflow"
-pitch = "An unattended PR reviewer that compares the head and merge base, posts evidence-backed findings, and re-tests cosmetic fixes on its own branch."
+pitch = "Unattended on-call agent for CI fixes, PR reviews with line comments and AST-verified fixups, and issue triage—enforced in code with --network=none Docker sandboxing, HMAC hash-chained traces, and an instant kill switch."

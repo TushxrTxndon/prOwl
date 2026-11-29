@@ -168,6 +168,8 @@ def main() -> None:
     e.add_argument("--rounds", type=int, default=1)
     e.add_argument("--offline", action="store_true", help="no model: replay recorded decisions against live tools")
     e.add_argument("--only", help="core (the 3 demo cases), extra (the 7 judgment scenarios), or one scenario key")
+    ho = sub.add_parser("heldout", help="run the 6-repo blind PR review benchmark and write tests/eval/HELDOUT.md")
+    ho.add_argument("--no-record", action="store_true", help="grade without writing HELDOUT.md or archiving traces")
     sub.add_parser("site", help="publish the recorded runs as a static walkthrough in docs/site/ (for GitHub Pages)")
     sub.add_parser("digest", help="write today's digest to outbox/")
     sub.add_parser("doctor", help="make one real model call to check the backend and its cost")
@@ -233,6 +235,13 @@ def main() -> None:
         failed = sum(not ok for x in rows for _, ok in x["checks"])
         print(f"{len(rows)} scenario runs, {failed} failed check(s)" + ("" if a.offline else "; appended to tests/eval/RESULTS.md"))
         raise SystemExit(1 if failed or not rows else 0)
+    elif a.cmd == "heldout":
+        from .heldout import run_heldout
+        clear_kill()
+        rows = run_heldout(record=not a.no_record)
+        bad = sum(r["missed_defects"] + r["incorrect_findings"] + int(r["false_blocking_verdict"]) for r in rows)
+        print(f"{len(rows)} blind held-out trials, {bad} issue(s)")
+        raise SystemExit(1 if bad or not rows else 0)
     elif a.cmd == "site":
         from .site import OUT, build_site
         print(f"{build_site()} runs published to {OUT.relative_to(ROOT)}/ (open index.html, or serve it with GitHub Pages)")

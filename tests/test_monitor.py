@@ -250,3 +250,20 @@ def test_poll_reuses_completed_summaries_and_detects_new_evidence(tmp_path, monk
     staged, = dashboard._runs()
     assert staged["revision"] != finished["revision"] and staged["delivery"] == "staged"
     assert calls == [run, run]
+
+
+def test_allowed_repos_excludes_unwatched_demo_and_escapes_trace_fields(tmp_path, monkeypatch):
+    import pathlib
+    from prowl import dashboard
+
+    demo_git = tmp_path / "sandbox" / "shop-api" / ".git"
+    demo_git.mkdir(parents=True)
+    monkeypatch.setattr(dashboard, "ROOT", tmp_path)
+    monkeypatch.setattr(dashboard, "_watcher", lambda: {"alive": False, "repos": []})
+    assert dashboard._allowed_repos() == []
+
+    js = pathlib.Path("prowl/static/walkthrough.js").read_text(encoding="utf-8")
+    assert "73 ms" not in js and "33 ms" not in js
+    assert "esc(x.r.stopped_after_ms)" in js
+    assert 'esc(plural(x.r.steps, "step"))' in js
+    assert "esc(hhmm(r.started))" in js

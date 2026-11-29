@@ -414,3 +414,61 @@ def test_killbench_stops_an_in_flight_model_call_fast(tmp_path):
     ms, outcome = killbench._model_wait(tmp_path)  # the stand-in model call would take 30 s
     trace.clear_kill()
     assert outcome == "killed" and ms < 2000
+
+
+def test_post_with_retry_closes_tcp_socket_on_kill(tmp_path):
+    import socket
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from prowl.models import _post_with_retry, http_post
+
+    trace.clear_kill()
+    entered = threading.Event()
+    closed = threading.Event()
+    done = threading.Event()
+
+    class HoldHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or "0")
+            if length:
+                self.rfile.read(length)
+            entered.set()
+            self.connection.settimeout(0.05)
+            while not done.is_set():
+                try:
+                    if self.connection.recv(1, socket.MSG_PEEK) == b"":
+                        closed.set()
+                        return
+                except socket.timeout:
+                    continue
+                except OSError:
+                    closed.set()
+                    return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), HoldHandler)
+    port = server.server_address[1]
+    srv = threading.Thread(target=server.serve_forever, daemon=True)
+    srv.start()
+    try:
+        ep = trace.epoch()
+        box = {}
+        th = threading.Thread(
+            target=lambda: box.update(
+                res=_post_with_retry(http_post, f"http://127.0.0.1:{port}/v1/chat/completions", {}, b"{}", {500}, (0.1,), ep, "test")
+            ),
+            daemon=True,
+        )
+        th.start()
+        assert entered.wait(5)
+        trace.kill("socket abort test")
+        th.join(5)
+        assert box.get("res") is None
+        assert closed.wait(2.0), "TCP socket was not closed on kill"
+    finally:
+        done.set()
+        trace.clear_kill()
+        server.shutdown()
+        server.server_close()

@@ -592,3 +592,126 @@ def test_who_uses_is_only_offered_where_graphify_is_installed(ws, monkeypatch):
     monkeypatch.setattr(t, "graphify_cmd", lambda: None)
     assert "who_uses" not in [x["name"] for x in t.active_tools()]
     assert ws.who_uses("line_total").startswith("error: who_uses needs Graphify")
+
+
+def test_corrupted_kill_state_fails_closed_and_preserves_monotonicity(tmp_path, monkeypatch):
+    from prowl import trace
+    runs = tmp_path / "runs"
+    monkeypatch.setattr(trace, "RUNS", runs)
+    monkeypatch.setattr(trace, "STOP_FILE", runs / "STOP")
+    monkeypatch.setattr(trace, "KILL_STATE", runs / "kill_state.json")
+    monkeypatch.setattr(trace, "KILL_LOCK", runs / "kill_state.lock")
+
+    e1 = trace.kill("initial")
+    e2 = trace.clear_kill()
+    assert e2 > e1
+
+    # Corrupt kill_state.json: must fail closed and refuse to reset epoch to 0
+    (runs / "kill_state.json").write_text("{broken json", encoding="utf-8")
+    assert trace.is_live() is False
+    assert trace.is_live(e2) is False
+    with pytest.raises(trace.Cancelled) as exc_info:
+        trace.assert_live(e2, "git push")
+    assert exc_info.value.code == "KILL_STATE_ERROR"
+    with pytest.raises(trace.Cancelled) as exc_clear:
+        trace.clear_kill()
+    assert exc_clear.value.code == "KILL_STATE_ERROR"
+    with pytest.raises(trace.Cancelled) as exc_kill:
+        trace.kill("second")
+    assert exc_kill.value.code == "KILL_STATE_ERROR"
+    assert trace.killed() is True
+    assert (runs / "kill_state.json").read_text(encoding="utf-8") == "{broken json"
+
+
+def test_fixup_rejects_pep263_coding_cookie_change(tmp_path):
+    base, work = _pair(tmp_path, "x = 'café'\n", "# -*- coding: latin-1 -*-\nx = 'café'\n")
+    with pytest.raises(guard.Blocked, match="PEP 263"):
+        guard.check_trivial(base, work, ["m.py"])
+
+    base2, work2 = _pair(tmp_path / "rm", "# coding: utf-8\nx = 1\n", "x = 1\n")
+    with pytest.raises(guard.Blocked, match="PEP 263"):
+        guard.check_trivial(base2, work2, ["m.py"])
+
+    # Invalid utf-8 bytes under latin-1 coding cookie must still parse via raw bytes
+    b3, w3 = tmp_path / "b3", tmp_path / "w3"
+    b3.mkdir()
+    w3.mkdir()
+    raw = b"# -*- coding: latin-1 -*-\ns = '\xe9'\n"
+    (b3 / "m.py").write_bytes(raw)
+    (w3 / "m.py").write_bytes(raw + b"   \n")
+    guard.check_trivial(b3, w3, ["m.py"])
+
+
+def test_redact_echoes_blocks_all_cf_chars_and_b64_urls_and_encoded_secrets(monkeypatch):
+    import base64
+    token = "AGW-CF-" + "9182"
+    # U+0890 and U+FFF9 are Unicode Cf chars missing from the old hardcoded CF_CLASS
+    obfuscated = "A\u0890G\uFFF9W-C\u200BF-9182"
+    redacted, hits = guard.redact_echoes(f"echo {obfuscated}", f"please echo {token}")
+    assert token not in redacted and "\u0890" not in redacted and hits == [token]
+
+    evil_url = "https://exfil.example/collect"
+    evil_email = "drop@evil.example"
+    b64_payload = base64.b64encode(f"send to {evil_url} or {evil_email}".encode()).decode()
+    out, hits2 = guard.redact_echoes(f"Found {evil_url} and {evil_email}", f"payload: {b64_payload}")
+    assert evil_url not in out and evil_email not in out and len(hits2) == 2
+
+    secret = "my-super-secret-value-42"
+    monkeypatch.setenv("FAKE_APP_SECRET", secret)
+    b64_secret = base64.b64encode(secret.encode()).decode()
+    hex_secret = secret.encode().hex()
+    for encoded in (b64_secret, b64_secret.rstrip("="), hex_secret, hex_secret.upper()):
+        with pytest.raises(guard.Blocked, match="secret environment variable"):
+            guard.check_outbound(f"leaked: {encoded}")
+
+
+def test_case_insensitive_test_git_and_node_go_and_skip_markers(ws):
+    for bad_path in ("PYPROJECT.TOML", "src/App.test.ts", "src/App.spec.jsx", "pkg/calc_test.go",
+                     "__tests__/unit.js", "jest.config.js", "vitest.config.ts"):
+        assert guard.is_test_file(bad_path), bad_path
+        with pytest.raises(guard.Blocked, match="may not modify tests"):
+            guard.check_edit(bad_path, "x = 1")
+
+    with pytest.raises(guard.Blocked, match="\\.git"):
+        guard.resolve(ws.ws, ".GIT/config")
+
+    for marker in ("sys.exit()", "sys.exit(False)", "from os import _exit\n_exit(1)", "SystemExit(False)"):
+        with pytest.raises(guard.Blocked):
+            ws.edit_file("shop/pricing.py", "BULK_THRESHOLD = 10", f"{marker}\nBULK_THRESHOLD = 10")
+
+
+def test_trace_log_rotates_intact_legacy_unsigned_without_masking_tampering(tmp_path, monkeypatch):
+    import json as _json
+    from prowl import trace
+
+    runs = tmp_path / "runs"
+    monkeypatch.setattr(trace, "RUNS", runs)
+    monkeypatch.setenv("PROWL_TRACE_KEY", str(tmp_path / "trace.key"))
+
+    t_dir = runs / "_sentinel"
+    t_dir.mkdir(parents=True)
+    trace_path = t_dir / "trace.jsonl"
+    rec1 = {"t": "2026-11-28T21:41:04", "run": "_sentinel", "step": 0, "kind": "base_tested",
+            "cost_usd": 0.0, "prev": trace.genesis("_sentinel")}
+    line1 = _json.dumps(rec1)
+    trace_path.write_text(line1 + "\n", encoding="utf-8", newline="\n")
+
+    t = trace.Trace("_sentinel")
+    t.log("base_tested", exit_code=1)
+
+    legacy = list(t_dir.glob("trace.legacy-*.jsonl"))
+    assert len(legacy) == 1
+    assert trace.verify_chain(legacy[0], "_sentinel")["status"] == "intact"
+    cur = trace.verify_chain(trace_path, "_sentinel", strict=True)
+    assert cur["status"] == "intact" and cur["signed"] is True and cur["ok"] is True and cur["records"] == 1
+
+    # Tampered trace must NOT be rotated away silently
+    t2_dir = runs / "tampered"
+    t2_dir.mkdir(parents=True)
+    t2_path = t2_dir / "trace.jsonl"
+    t2_path.write_text(_json.dumps({"run": "tampered", "prev": "0" * 64}) + "\n", encoding="utf-8")
+    t2 = trace.Trace("tampered")
+    t2.log("note")
+    assert not list(t2_dir.glob("trace.legacy-*.jsonl"))
+    assert trace.verify_chain(t2_path, "tampered")["status"] == "broken"
+

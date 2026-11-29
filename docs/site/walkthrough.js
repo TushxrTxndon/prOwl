@@ -331,10 +331,10 @@ function itemHtml(x, k, idx, b) {
     return `<li><span class="lamp ${p === null ? "warn" : p ? "ok" : "stop"}" aria-hidden="true"></span><div><span class="what">Re-tested ${esc(x.r.branch || "the branch")} in a clean checkout</span> <span class="res ${p ? "good" : p === false ? "bad" : "warn"}">${esc(verificationLabel(x.r, b.ev.type === "pull_request"))}</span></div>` +
       (x.r.output ? shown(key, "Show the test output", strip(x.r.output).slice(0, 20000)) : "") + `</li>`;
   }
-  if (x.type === "killed") return `<li><span class="lamp stop" aria-hidden="true"></span><div class="what bad">Stopped by the kill switch${x.r.stopped_after_ms != null ? `, ${x.r.stopped_after_ms} ms after Stop was pressed` : ""}. Nothing after this point ran.</div></li>`;
+  if (x.type === "killed") return `<li><span class="lamp stop" aria-hidden="true"></span><div class="what bad">Stopped by the kill switch${x.r.stopped_after_ms != null ? `, ${esc(x.r.stopped_after_ms)} ms after Stop was pressed` : ""}. Nothing after this point ran.</div></li>`;
   if (x.type === "backend") return `<li><span class="lamp stop" aria-hidden="true"></span><div class="what">The model was unavailable: ${esc(x.r.error)}</div></li>`;
   if (x.type === "nooutcome") return `<li><span class="lamp warn" aria-hidden="true"></span><div class="what">Stopped without a result (${esc(x.r.reason)}), so it was handed to a person</div></li>`;
-  if (x.type === "end") return `<li><span class="lamp ${lampFor(x.r.outcome)}" aria-hidden="true"></span><div><span class="what">Finished: ${esc(OUTCOME[x.r.outcome] || x.r.outcome)}</span> <span class="res">${plural(x.r.steps, "step")}, ${money(x.r.total_cost_usd)}${x.r.branch ? `, branch ${esc(x.r.branch)}` : ""}</span></div></li>`;
+  if (x.type === "end") return `<li><span class="lamp ${lampFor(x.r.outcome)}" aria-hidden="true"></span><div><span class="what">Finished: ${esc(OUTCOME[x.r.outcome] || x.r.outcome)}</span> <span class="res">${esc(plural(x.r.steps, "step"))}, ${money(x.r.total_cost_usd)}${x.r.branch ? `, branch ${esc(x.r.branch)}` : ""}</span></div></li>`;
   if (x.type === "gh") return `<li><span class="lamp ${/fail/.test(x.r.status || "") ? "stop" : "ok"}" aria-hidden="true"></span><div><span class="what">GitHub: ${esc(x.r.what || x.r.kind)}</span> <span class="res">${esc(x.r.status || "")}</span>${githubUrl(x.r.url) ? ` <a href="${esc(githubUrl(x.r.url))}" target="_blank" rel="noopener">open on GitHub</a>` : ""}</div></li>`;
   return "";
 }
@@ -369,6 +369,15 @@ function safetyHtml(b, recs) {
   const chain = !c ? "Checked when the run is selected" : c.status === "intact" ? `Intact${c.signed ? " and signed" : ""}, ${plural(c.records, "record")}` : c.status === "broken" ? `Broken at record ${c.bad_line}` : c.status === "unverified" ? `In order, ${plural(c.records, "record")}; signed on another machine` : "Written before hash-chaining";
   const pct = Math.min(100, 100 * cost / (s.max_cost_usd || 1));
   const tile = (lamp, title, body) => `<div class="tile"><h4><span class="lamp ${lamp}" aria-hidden="true"></span>${title}</h4><p>${body}</p></div>`;
+  const killedRec = recs.find(r => r.kind === "killed");
+  const kb = S.killbench;
+  const killBody = STATIC
+    ? (killedRec
+      ? `Stopped mid-step${killedRec.stopped_after_ms != null ? ` in ${esc(killedRec.stopped_after_ms)} ms` : ""}; nothing after this point ran`
+      : kb
+        ? `Stop everything cancels any run mid-step: a model call in ${esc(kb.model_ms)} ms and a test run in ${esc(kb.host_ms)} ms (<code>python -m prowl killbench</code>)`
+        : "Stop everything cancels any run mid-step (<code>python -m prowl killbench</code>)")
+    : S.killed ? "Pressed: everything is stopped" : "Ready. Stop everything, at the top, cancels any run mid-step";
   return `<h3 id="safety-title">Safety for this run</h3><div class="tiles">` + [
     tile(blocks ? "warn" : "ok", "Guard", `${plural(calls, "action")} checked in code, ${blocks} blocked`),
     tile(pct > 75 ? "warn" : "ok", "Budget", `${esc(steps)} of ${esc(s.max_steps)} steps, ${money(cost)} of ${money(s.max_cost_usd)}<span class="gauge"><i style="width:${pct}%"></i></span>`),
@@ -377,8 +386,7 @@ function safetyHtml(b, recs) {
       ? `${esc(chain)} when published. ${rechecked[selected] ? `<span class="${rechecked[selected].ok ? "good" : "bad"}">${esc(rechecked[selected].text)}</span>`
         : `<button class="more" type="button" id="recheck">Re-check it in your browser</button>`}`
       : `${esc(chain)}. Check it with <code>python -m prowl audit ${esc(selected)}</code>`),
-    tile(S.killed ? "stop" : "ok", "Kill switch", STATIC ? "Stop everything cancels any run mid-step: a model call in 73 ms and a test run in 33 ms (median of 5, <code>python -m prowl killbench</code>)"
-      : S.killed ? "Pressed: everything is stopped" : "Ready. Stop everything, at the top, cancels any run mid-step"),
+    tile(killedRec || S.killed ? "stop" : "ok", "Kill switch", killBody),
   ].join("") + `</div>`;
 }
 
@@ -421,7 +429,7 @@ function renderCases() {
   picker.value = selected || "";
   $("case-list").innerHTML = runs.length ? runs.map(r => `<li><button type="button" data-id="${esc(r.id)}" data-lamp="${lampFor(r.state)}" aria-current="${r.id === selected}">
       <span class="t">${esc(r.title)}</span>
-      <span class="m"><span class="o">${esc(OUTCOME[r.state] || r.state)}</span><span>${esc(r.group || TYPE[r.type] || r.type || "")}</span>${!r.group && /^github:/.test(r.source || "") ? "<span>on GitHub</span>" : ""}<span>${hhmm(r.started)}</span></span></button></li>`).join("")
+      <span class="m"><span class="o">${esc(OUTCOME[r.state] || r.state)}</span><span>${esc(r.group || TYPE[r.type] || r.type || "")}</span>${!r.group && /^github:/.test(r.source || "") ? "<span>on GitHub</span>" : ""}<span>${esc(hhmm(r.started))}</span></span></button></li>`).join("")
     : `<li class="empty">${S.runs.length ? "No cases of this type yet." : "No cases yet."}</li>`;
   if (focused) $("case-list").querySelector(`button[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   const feed = (S.sentinel || []).slice(-6).reverse();

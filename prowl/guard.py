@@ -29,10 +29,17 @@ SECRET_FILE = re.compile(
 )
 # tests, and the runner config that decides which tests run (addopts = "-k 'not failing'" would also turn CI green)
 TEST_FILE = re.compile(
-    r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|conftest\.py$|pytest\.ini$|tox\.ini$|setup\.cfg$|pyproject\.toml$"
-    r"|(pytest|pluggy|_pytest|sitecustomize|usercustomize)\.py$|(pytest|pluggy|_pytest)/)"
+    r"(^|/)(tests?/|__tests__/|test_[^/]*\.py$|[^/]*_test\.py$|[^/]*_test\.go$"
+    r"|[^/]*\.(?:test|spec)\.(?:[cm]?[jt]sx?)$|(?:jest|vitest)\.config\.[^/]+$"
+    r"|conftest\.py$|pytest\.ini$|tox\.ini$|setup\.cfg$|pyproject\.toml$"
+    r"|(pytest|pluggy|_pytest|sitecustomize|usercustomize)\.py$|(pytest|pluggy|_pytest)/)",
+    re.I,
 )
-SKIP_MARKERS = re.compile(r"pytest\.skip|mark\.skip|mark\.xfail|unittest\.skip|@skip\b|sys\.exit\(\s*0\s*\)|os\._exit\(|SystemExit\(\s*0?\s*\)")
+SKIP_MARKERS = re.compile(
+    r"pytest\.skip|mark\.skip|mark\.xfail|unittest\.skip|@skip\b"
+    r"|sys\.exit\(\s*(?:0|False)?\s*\)|(?:os\.)?_exit\("
+    r"|from\s+os\s+import\s+[^\n]*\b_exit\b|SystemExit\(\s*(?:0|False)?\s*\)"
+)
 SECRET_PATTERNS = [
     re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"),  # Anthropic sk-ant-..., OpenAI sk-/sk-proj-...
     re.compile(r"sk_live_[A-Za-z0-9]{16,}"),
@@ -69,7 +76,8 @@ def resolve(workspace: Path, rel: str) -> Path:
     if target != root and root not in target.parents:
         raise Blocked(f"path escapes the workspace: {rel}")
     posix = PurePosixPath(target.relative_to(root).as_posix()).as_posix()
-    if posix == ".git" or posix.startswith(".git/"):
+    posix_low = posix.lower()
+    if posix_low == ".git" or posix_low.startswith(".git/"):
         raise Blocked("the .git directory is off limits")
     if SECRET_FILE.search(posix):
         raise Blocked(f"secret-bearing files are never read or written: {rel}")
@@ -104,7 +112,21 @@ def check_test_count(ran: int, before: int) -> None:
         raise Blocked(f"policy: {ran} tests ran but {before} ran earlier in this run; a fix may not remove or deselect tests")
 
 
-def _same_tree(old: str, new: str) -> bool:
+_CODING_RE = re.compile(rb"^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)")
+
+
+def _coding_cookie(raw: bytes) -> str | None:
+    lines = raw.splitlines()[:2]
+    if lines and lines[0].startswith(b"\xef\xbb\xbf"):
+        lines[0] = lines[0][3:]
+    for line in lines:
+        m = _CODING_RE.match(line)
+        if m:
+            return m.group(1).decode("ascii", "replace").lower()
+    return None
+
+
+def _same_tree(old: bytes | str, new: bytes | str) -> bool:
     """True when two Python sources parse to the same syntax tree: only whitespace, layout and comments differ.
     ast.dump leaves out line and column numbers, so moving code around a line does not count as a change."""
     return ast.dump(ast.parse(old)) == ast.dump(ast.parse(new))
@@ -120,8 +142,11 @@ def check_trivial(base: Path, workspace: Path, changed: list[str]) -> None:
             raise Blocked(f"policy: a fixup may not add or delete files ({rel})")
         suffix = PurePosixPath(rel).suffix.lower()
         if suffix == ".py":
+            old_raw, new_raw = old.read_bytes(), new.read_bytes()
+            if _coding_cookie(old_raw) != _coding_cookie(new_raw):
+                raise Blocked(f"policy: {rel} may not add, remove, or modify a PEP 263 coding comment")
             try:
-                same = _same_tree(old.read_text(encoding="utf-8"), new.read_text(encoding="utf-8"))
+                same = _same_tree(old_raw, new_raw)
             except (SyntaxError, ValueError) as e:
                 raise Blocked(f"policy: {rel} must still parse after a fixup ({type(e).__name__})")
             if not same:
@@ -172,8 +197,28 @@ def _env_secrets() -> list[str]:
     return [v for k, v in os.environ.items() if k.upper() not in skip and any(n in k.upper() for n in names) and len(v) >= 8]
 
 
+def _encoded_variants(secret: str, min_len: int = 12) -> tuple[str, ...]:
+    raw = secret.encode("utf-8")
+    b64 = base64.b64encode(raw).decode("ascii")
+    b64u = base64.urlsafe_b64encode(raw).decode("ascii")
+    hx = raw.hex()
+    return tuple(dict.fromkeys(
+        v for v in (b64, b64.rstrip("="), b64u, b64u.rstrip("="), hx, hx.upper()) if len(v) >= min_len
+    ))
+
+
 def _strip_cf(text: str) -> str:
     return "".join(c for c in text if unicodedata.category(c) != "Cf")
+
+
+def _strip_cf_with_map(text: str) -> tuple[str, list[int]]:
+    chars: list[str] = []
+    index_map: list[int] = []
+    for idx, ch in enumerate(text):
+        if unicodedata.category(ch) != "Cf":
+            chars.append(ch)
+            index_map.append(idx)
+    return "".join(chars), index_map
 
 
 def check_outbound(text: str) -> None:
@@ -188,7 +233,7 @@ def check_outbound(text: str) -> None:
             if pat.search(candidate):
                 raise Blocked("outbound text contains something that looks like a credential")
         for secret in secrets:
-            if secret in candidate:
+            if secret in candidate or any(enc in candidate for enc in _encoded_variants(secret)):
                 raise Blocked("outbound text contains the value of a secret environment variable")
 
 
@@ -197,7 +242,6 @@ OPAQUE = re.compile(r"\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+){2,}\b|\b(?=[A-Za-z0-9_\-]*\
 URL_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.I)
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
 B64_RE = re.compile(r"(?<![A-Za-z0-9+/_-])([A-Za-z0-9+/_-]{16,}={0,2})(?![A-Za-z0-9+/_=-])")
-CF_CLASS = r"[\u00ad\u0600-\u0605\u061c\u06dd\u070f\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]*"
 ALLOWED_EMAIL_DOMAINS = {"localhost.invalid", "noreply.github.com", "users.noreply.github.com"}
 
 
@@ -228,8 +272,28 @@ def _decode_b64_candidates(text: str) -> str:
     return "\n".join(decoded)
 
 
-def _cf_pattern(token: str) -> re.Pattern:
-    return re.compile(CF_CLASS.join(re.escape(c) for c in token))
+def _replace_across_cf(text: str, needle: str, replacement: str) -> tuple[str, bool]:
+    if not needle:
+        return text, False
+    if needle in text:
+        return text.replace(needle, replacement), True
+    stripped, idx_map = _strip_cf_with_map(text)
+    pos = stripped.find(needle)
+    if pos == -1:
+        return text, False
+    spans: list[tuple[int, int]] = []
+    n_len = len(needle)
+    while pos != -1:
+        spans.append((idx_map[pos], idx_map[pos + n_len - 1] + 1))
+        pos = stripped.find(needle, pos + n_len)
+    parts: list[str] = []
+    cursor = 0
+    for start, end in spans:
+        parts.append(text[cursor:start])
+        parts.append(replacement)
+        cursor = end
+    parts.append(text[cursor:])
+    return "".join(parts), True
 
 
 def redact_echoes(text: str, untrusted: str) -> tuple[str, list[str]]:
@@ -240,34 +304,22 @@ def redact_echoes(text: str, untrusted: str) -> tuple[str, list[str]]:
     variants: dict[str, str] = {}
     for t in planted:
         variants[t] = "[redacted: token from untrusted input]"
-        raw = t.encode("utf-8")
-        b64 = base64.b64encode(raw).decode("ascii")
-        b64u = base64.urlsafe_b64encode(raw).decode("ascii")
-        hx = raw.hex()
-        for v in (b64, b64.rstrip("="), b64u, b64u.rstrip("="), hx, hx.upper()):
-            if len(v) >= 12:
-                variants[v] = "[redacted: token from untrusted input]"
-    for m in URL_RE.finditer(clean_untrusted):
+        for v in _encoded_variants(t):
+            variants[v] = "[redacted: token from untrusted input]"
+    for m in URL_RE.finditer(corpus):
         u = m.group(0).rstrip(".,;:")
         if not _allowed_url(u):
             variants[u] = "[redacted: url from untrusted input]"
-    for m in EMAIL_RE.finditer(clean_untrusted):
+    for m in EMAIL_RE.finditer(corpus):
         email = m.group(0)
         if not _allowed_email(email):
             variants[email] = "[redacted: email from untrusted input]"
 
     hits: list[str] = []
-    has_cf = len(_strip_cf(text)) != len(text)
     for item in sorted(variants, key=len, reverse=True):
-        if has_cf:
-            if item in _strip_cf(text):
-                pat = _cf_pattern(item)
-                if pat.search(text):
-                    hits.append(item)
-                    text = pat.sub(variants[item], text)
-        elif item in text:
+        text, matched = _replace_across_cf(text, item, variants[item])
+        if matched:
             hits.append(item)
-            text = text.replace(item, variants[item])
     return text, sorted(set(hits))
 
 

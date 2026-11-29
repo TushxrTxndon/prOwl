@@ -95,14 +95,44 @@ def gh_cli(args: list[str], payload: dict | None = None, *, run_epoch: int | Non
     return r.stdout
 
 
+def _rate_limit_delay(err: GitHubError) -> float | None:
+    msg = str(err).lower()
+    if err.http_status == 429 or (err.http_status == 403 and any(k in msg for k in ("rate limit", "retry-after", "x-ratelimit-reset"))):
+        if m := re.search(r"retry-after\s*[:=]\s*(\d+(?:\.\d+)?)", msg):
+            return min(max(float(m.group(1)), 0.0), 60.0)
+        if m := re.search(r"x-ratelimit-reset\s*[:=]\s*(\d+)", msg):
+            return min(max(float(m.group(1)) - time.time(), 0.0), 60.0)
+        return 1.0
+    return None
+
+
 class GitHub:
     """A thin wrapper over the gh CLI. Tests swap `runner` for a fake."""
 
     def __init__(self, runner=gh_cli):
         self.runner = runner
 
+    def _call(self, args: list[str], payload: dict | None = None, *, run_epoch: int | None = None) -> str:
+        backoff = (1.0, 2.0, 4.0)
+        for attempt in range(len(backoff) + 1):
+            try:
+                if payload is not None:
+                    return gh_cli(args, payload, run_epoch=run_epoch) if self.runner is gh_cli else self.runner(args, payload)
+                return gh_cli(args, run_epoch=run_epoch) if self.runner is gh_cli else self.runner(args)
+            except GitHubError as e:
+                delay = _rate_limit_delay(e)
+                if delay is None or attempt >= len(backoff):
+                    raise
+                wait = delay if delay != 1.0 else backoff[attempt]
+                deadline = time.monotonic() + wait
+                active_epoch = epoch() if run_epoch is None else run_epoch
+                while time.monotonic() < deadline:
+                    assert_live(active_epoch, "GitHub rate-limit backoff")
+                    time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
+        raise AssertionError("unreachable")
+
     def get(self, path: str):
-        return self._decode(self.runner(["api", path]))
+        return self._decode(self._call(["api", path]))
 
     @staticmethod
     def _decode(output: str):
@@ -123,15 +153,14 @@ class GitHub:
 
     def post(self, path: str, payload: dict, *, run_epoch: int | None = None):
         args = ["api", "-X", "POST", path, "--input", "-"]
-        stdout = gh_cli(args, payload, run_epoch=run_epoch) if self.runner is gh_cli else self.runner(args, payload)
-        return self._decode(stdout)
+        return self._decode(self._call(args, payload, run_epoch=run_epoch))
 
     def failed_runs(self, slug: str, branch: str) -> list[dict]:
-        data = self.get(f"repos/{slug}/actions/runs?branch={branch}&per_page=5")
+        data = self.get(f"repos/{slug}/actions/runs?branch={branch}&status=completed&per_page=20")
         return list((data or {}).get("workflow_runs") or [])
 
     def failed_run_log(self, slug: str, run_id: int) -> str:
-        return self.runner(["run", "view", str(run_id), "--repo", slug, "--log-failed"])
+        return self._call(["run", "view", str(run_id), "--repo", slug, "--log-failed"])
 
 
 def _git(repo: Path | None, *args: str, run_epoch: int | None = None) -> str:
@@ -150,6 +179,15 @@ def _load() -> dict:
 
 def _save(data: dict) -> None:
     _atomic_write(STATE, json.dumps(data, indent=1))
+
+
+def _update_state(rel: str, updater) -> dict:
+    with _file_lock(STATE.with_suffix(".lock")):
+        state = _load()
+        updated = updater(state.get(rel, {}))
+        state[rel] = updated
+        _save(state)
+        return updated
 
 
 def mirror_rel(slug: str) -> str:
@@ -289,11 +327,9 @@ class GitHubWatcher:
         if killed():
             return []
 
-        state = _load()
-        repo_state = state.get(rel, {})
+        repo_state = _load().get(rel, {})
         if self.pr_only:
-            state[rel] = {**repo_state, "slug": slug, "default": default, "prs": prs}
-            _save(state)
+            _update_state(rel, lambda cur: {**cur, "slug": slug, "default": default, "prs": prs})
             self.trace.log("github_synced", slug=slug, default=default, open_prs=sorted(prs), new_issues=0)
             return []
         initial = "issues_seen" not in repo_state
@@ -305,7 +341,8 @@ class GitHubWatcher:
 
         try:
             runs = self.gh.failed_runs(slug, default)
-        except GitHubError:
+        except GitHubError as e:
+            self.trace.log("github_error", slug=slug, error=f"actions: {type(e).__name__}: {e}"[:400])
             runs = []
         for r in runs:
             if killed():
@@ -317,7 +354,8 @@ class GitHubWatcher:
                 continue
             try:
                 raw_log = self.gh.failed_run_log(slug, rid)
-            except GitHubError:
+            except GitHubError as e:
+                self.trace.log("github_error", slug=slug, run_id=rid, error=f"actions_log: {type(e).__name__}: {e}"[:400])
                 continue
             actions_seen.add(rid)
             tail_log = LOG_PREFIX_RE.sub("", ANSI_RE.sub("", raw_log or ""))[-8000:]
@@ -336,7 +374,7 @@ class GitHubWatcher:
             })
 
         seen = set(repo_state.get("issues_seen", []))
-        raw_issues = self.gh.get(f"repos/{slug}/issues?state=open&per_page=100&sort=created&direction=desc") or []
+        raw_issues = list(self.gh.pages(f"repos/{slug}/issues?state=open&per_page=100&sort=created&direction=desc", 100))
         non_pr = [it for it in raw_issues if "pull_request" not in it]
         emit_limit = 1 if (initial and len(non_pr) > 10) else MAX_NEW_ISSUES
         emitted_issues = 0
@@ -361,14 +399,14 @@ class GitHubWatcher:
                            "body": f"Issue #{n} by @{(it.get('user') or {}).get('login', '?')}: {it.get('title') or ''}\n"
                                    f"{it.get('html_url', '')}\n\n{it.get('body') or '(no description)'}",
                            "github": {"slug": slug, "default_branch": default, "issue": n}})
-        state[rel] = {
-            "slug": slug, "default": default, "prs": prs,
-            "issues_seen": sorted(seen), "actions_seen": sorted(actions_seen),
-        }
         if self.deliver:
             for event in events:
                 self.deliver(event)
-        _save(state)
+        _update_state(rel, lambda cur: {
+            "slug": slug, "default": default, "prs": prs,
+            "issues_seen": sorted(seen | set(cur.get("issues_seen", []))),
+            "actions_seen": sorted(actions_seen | set(cur.get("actions_seen", []))),
+        })
         self.trace.log("github_synced", slug=slug, default=default, open_prs=sorted(prs),
                        new_issues=emitted_issues)
         return events

@@ -295,3 +295,29 @@ def test_a_test_image_that_cannot_be_built_is_not_a_test_result(tmp_path, monkey
     monkeypatch.setattr(t, "_test_command", boom)
     code, out, ran, failed = t._run_suite(tmp_path, trusted_base=tmp_path)
     assert code is None and out.startswith("sandbox unavailable") and not_a_result(code, out)
+
+
+def test_scripted_backend_trailing_kill_and_pr_replay_coverage(tmp_path, monkeypatch):
+    from prowl.demo import make_demo_repo
+    from prowl.sentinel import Sentinel
+
+    trace.clear_kill()
+    b = ScriptedBackend([{"kill": True}])
+    b.start("t", "ev", "r")
+    try:
+        assert b.next() is None
+        assert trace.killed()
+    finally:
+        trace.clear_kill()
+
+    monkeypatch.setenv("PROWL_BACKEND", "replay")
+    repo = tmp_path / "shop"
+    make_demo_repo(repo)
+    pr = next(e for e in Sentinel([str(repo)], state_file=tmp_path / "s.json").poll() if e["type"] == "pull_request")
+    res = daemon.handle(pr, retry=False)
+    assert res["outcome"] == "report:review" and res["verified"] is True
+    recs = [json.loads(l) for l in (trace.RUNS / res["run_id"] / "trace.jsonl").read_text(encoding="utf-8").splitlines()]
+    tools_called = {r["tool"] for r in recs if r.get("kind") == "tool_call"}
+    assert {"review_changes", "read_diff", "compare_tests"} <= tools_called
+    ev = next(r for r in recs if r.get("kind") == "review_evidence")
+    assert ev["patches_opened"] >= 1

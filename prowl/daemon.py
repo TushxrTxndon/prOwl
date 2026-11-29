@@ -117,8 +117,8 @@ def _notify_webhook(event: dict, res: dict) -> None:
     req = urllib.request.Request(url, data=raw.encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
     try:
         urllib.request.urlopen(req, timeout=5)
-    except Exception:
-        pass
+    except Exception as e:
+        Trace(res["run_id"]).log("webhook_error", error=f"{type(e).__name__}: {e}"[:300])
 
 
 def handle(event: dict, backend=None, retry: bool = True, save_publication=None) -> dict:
@@ -173,8 +173,10 @@ def handle(event: dict, backend=None, retry: bool = True, save_publication=None)
                 Trace(res["run_id"]).log("github_publish", what="publish", status=f"failed: {type(e).__name__}: {e}"[:300])
         try:
             _notify_webhook(event, {**res, **entry})
-        except Exception:
-            pass
+        except guard.Blocked as e:
+            Trace(res["run_id"]).log("guard_block", tool="notify_webhook", reason=str(e))
+        except Exception as e:
+            Trace(res["run_id"]).log("webhook_error", error=f"{type(e).__name__}: {e}"[:300])
     memory.digest()
     return {**res, **entry}
 

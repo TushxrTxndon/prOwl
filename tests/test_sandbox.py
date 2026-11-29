@@ -8,7 +8,7 @@ import pytest
 from prowl import daemon, trace
 from prowl.tools import SANDBOX_IMAGE, docker_ready, run_pytest
 
-pytestmark = pytest.mark.skipif(not docker_ready(), reason="Docker sandbox image not built")
+requires_docker = pytest.mark.skipif(not docker_ready(), reason="Docker sandbox image not built")
 
 HOSTILE = '''
 import os, socket, pytest
@@ -36,6 +36,7 @@ def containers() -> list[str]:
     return out.stdout.split()
 
 
+@requires_docker
 def test_test_code_has_no_network_no_writes_no_secrets(tmp_path, monkeypatch):
     monkeypatch.setenv("PROWL_FAKE_TOKEN", "abcd1234efgh5678")
     (tmp_path / "test_hostile.py").write_text(HOSTILE, encoding="utf-8")
@@ -44,6 +45,7 @@ def test_test_code_has_no_network_no_writes_no_secrets(tmp_path, monkeypatch):
     assert not (tmp_path / "planted.py").exists()
 
 
+@requires_docker
 def test_kill_switch_stops_the_container_itself(tmp_path):
     (tmp_path / "test_hang.py").write_text("import time\n\ndef test_hang():\n    time.sleep(60)\n", encoding="utf-8")
     box = {}
@@ -61,6 +63,7 @@ def test_kill_switch_stops_the_container_itself(tmp_path):
     assert containers() == [] and time.time() - pressed < 30
 
 
+@requires_docker
 def test_whole_fix_flow_runs_in_docker(tmp_path):
     from test_e2e import FIX, poll, records
     from prowl.demo import make_demo_repo
@@ -76,13 +79,14 @@ def test_whole_fix_flow_runs_in_docker(tmp_path):
     assert any("sandbox: docker" in r.get("output", "") for r in recs if r["kind"] == "tool_result")
 
 
+@requires_docker
 def test_docker_exit_125_from_test_code_is_reported_as_failure_not_unavailable(tmp_path):
     (tmp_path / "test_exit125.py").write_text("import os\n\ndef test_boom():\n    os._exit(125)\n", encoding="utf-8")
     code, out = run_pytest(tmp_path)
     assert code == 125 and not out.startswith("sandbox unavailable")
 
 
-
+@requires_docker
 def test_a_pyproject_repo_gets_its_dependencies_in_the_container(tmp_path):
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "app"\nversion = "0.1.0"\ndependencies = ["six==1.16.0"]\n'
                                              '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n',
@@ -91,3 +95,44 @@ def test_a_pyproject_repo_gets_its_dependencies_in_the_container(tmp_path):
     from prowl.tools import _run_suite
     code, out, ran, _ = _run_suite(tmp_path, trusted_base=tmp_path)
     assert code == 0 and ran == 1, out
+
+
+def test_extract_trusted_lockfiles_includes_package_json(tmp_path):
+    from prowl.tools import _extract_trusted_lockfiles, _lockfile_spec
+
+    repo = tmp_path / "node-repo"
+    repo.mkdir()
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@x.invalid"]
+    subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+    (repo / "package.json").write_text('{"name": "app", "scripts": {"test": "node --test"}}', encoding="utf-8")
+    (repo / "package-lock.json").write_text('{"lockfileVersion": 3}', encoding="utf-8")
+    subprocess.run([*git, "add", "package.json", "package-lock.json"], check=True)
+    subprocess.run([*git, "commit", "-qm", "init"], check=True)
+    ref = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+
+    extracted = _extract_trusted_lockfiles(repo, ref, tmp_path / "deps")
+    assert extracted is not None
+    assert (extracted / "package.json").is_file() and (extracted / "package-lock.json").is_file()
+    tag, files = _lockfile_spec(extracted)
+    assert tag.startswith("prowl-env:") and {"package.json", "package-lock.json"} <= set(files)
+
+
+def test_ensure_image_error_raises_and_node_go_parsers(tmp_path, monkeypatch):
+    import prowl.tools as t
+
+    (tmp_path / "requirements.txt").write_text("requests==2.32.3\n", encoding="utf-8")
+    monkeypatch.setattr(t, "image_present", lambda tag: (_ for _ in ()).throw(OSError("docker down")))
+    with pytest.raises(t.ImageUnavailable, match="could not check test image"):
+        t._ensure_image(tmp_path)
+
+    node_out = "✔ passes\n✖ fails on empty cart (1.42ms)\nℹ tests 4\nℹ pass 3\nℹ fail 1\nℹ skipped 1\n"
+    assert t.tests_ran(node_out) == 3
+    assert t.failed_tests(node_out) == {"fails on empty cart"}
+
+    jest_out = "  ● Cart > rejects negative quantity\nTests:       1 failed, 2 passed, 3 total\n"
+    assert t.tests_ran(jest_out) == 3
+    assert t.failed_tests(jest_out) == {"Cart > rejects negative quantity"}
+
+    go_out = "=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\n=== RUN   TestSub\n--- FAIL: TestSub (0.01s)\nFAIL\texample.com/calc\t0.012s\n"
+    assert t.tests_ran(go_out) == 2
+    assert t.failed_tests(go_out) == {"TestSub"}

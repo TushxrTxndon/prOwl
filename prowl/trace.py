@@ -84,22 +84,27 @@ def _atomic_write(path: Path, text: str) -> None:
 
 
 def _read_kill_state(state_path: Path) -> dict:
-    for i in range(5):
+    for i in range(10):
         try:
-            data = json.loads(state_path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {"epoch": 0, "killed": False}
-        except PermissionError:
-            if i == 4:
-                return {"epoch": 0, "killed": False}
-            time.sleep(0.002)
-        except (OSError, ValueError):
+            text = state_path.read_text(encoding="utf-8")
+            data = json.loads(text)
+            if not isinstance(data, dict) or type(data.get("epoch")) is not int or data["epoch"] < 0 or not isinstance(data.get("killed"), bool):
+                raise Cancelled("kill state unreadable", code="KILL_STATE_ERROR")
+            return data
+        except FileNotFoundError:
             return {"epoch": 0, "killed": False}
-    return {"epoch": 0, "killed": False}
+        except PermissionError:
+            if i == 9:
+                raise Cancelled("kill state unreadable", code="KILL_STATE_ERROR") from None
+            time.sleep(min(0.002 * 2 ** i, 0.25))
+        except (OSError, ValueError) as e:
+            raise Cancelled("kill state unreadable", code="KILL_STATE_ERROR") from e
+    raise Cancelled("kill state unreadable", code="KILL_STATE_ERROR")
 
 
 def epoch() -> int:
     _, state_path, _ = _kill_paths()
-    return int(_read_kill_state(state_path).get("epoch", 0))
+    return int(_read_kill_state(state_path)["epoch"])
 
 
 # $ per million tokens: input, output, cache write (5m), cache read
@@ -135,7 +140,14 @@ def killed() -> bool:
 def is_live(run_epoch: int | None = None) -> bool:
     if killed():
         return False
-    if run_epoch is not None and epoch() != run_epoch:
+    try:
+        _, state_path, _ = _kill_paths()
+        cur = _read_kill_state(state_path)
+    except Cancelled:
+        return False
+    if cur.get("killed"):
+        return False
+    if run_epoch is not None and int(cur["epoch"]) != run_epoch:
         return False
     return True
 
@@ -143,18 +155,22 @@ def is_live(run_epoch: int | None = None) -> bool:
 def assert_live(run_epoch: int | None = None, action: str = "operation") -> None:
     if killed():
         raise Cancelled(f"kill switch engaged; {action} blocked", code="KILLED")
+    _, state_path, _ = _kill_paths()
+    cur = _read_kill_state(state_path)
+    if cur.get("killed"):
+        raise Cancelled(f"kill switch engaged; {action} blocked", code="KILLED")
     if run_epoch is not None:
-        cur = epoch()
-        if cur != run_epoch:
-            raise Cancelled(f"kill epoch changed ({run_epoch} -> {cur}); {action} blocked", code="STALE_EPOCH")
+        actual = int(cur["epoch"])
+        if actual != run_epoch:
+            raise Cancelled(f"kill epoch changed ({run_epoch} -> {actual}); {action} blocked", code="STALE_EPOCH")
 
 
 def kill(reason: str = "manual") -> int:
     stop_path, state_path, lock_path = _kill_paths()
     with _file_lock(lock_path):
-        cur = _read_kill_state(state_path)
-        new_epoch = int(cur.get("epoch", 0)) + 1
         _atomic_write(stop_path, f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {reason}\n")
+        cur = _read_kill_state(state_path)
+        new_epoch = int(cur["epoch"]) + 1
         _atomic_write(state_path, json.dumps({"epoch": new_epoch, "killed": True, "reason": reason, "t": time.time()}))
         return new_epoch
 
@@ -163,7 +179,7 @@ def clear_kill() -> int:
     stop_path, state_path, lock_path = _kill_paths()
     with _file_lock(lock_path):
         cur = _read_kill_state(state_path)
-        new_epoch = int(cur.get("epoch", 0)) + 1
+        new_epoch = int(cur["epoch"]) + 1
         _atomic_write(state_path, json.dumps({"epoch": new_epoch, "killed": False, "t": time.time()}))
         stop_path.unlink(missing_ok=True)
         return new_epoch
@@ -285,6 +301,29 @@ def _record_sig(rec: dict, key: bytes) -> str:
     return hmac.new(key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def _rotate_legacy_unsigned(path: Path, run_id: str) -> str | None:
+    """Archive an intact pre-HMAC unsigned trace before appending HMAC-signed records."""
+    last = _last_line(path)
+    if not last:
+        return None
+    try:
+        last_rec = json.loads(last)
+    except ValueError:
+        return last
+    if isinstance(last_rec, dict) and not last_rec.get("sig"):
+        r = verify_chain(path, run_id)
+        if r["status"] == "intact" and not r["signed"]:
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            dst = path.with_name(f"trace.legacy-{stamp}.jsonl")
+            n = 1
+            while dst.exists():
+                dst = path.with_name(f"trace.legacy-{stamp}-{n}.jsonl")
+                n += 1
+            os.replace(path, dst)
+            return None
+    return last
+
+
 class Trace:
     def __init__(self, run_id: str):
         self.run_id = run_id
@@ -297,7 +336,7 @@ class Trace:
     def log(self, kind: str, **data) -> None:
         key = _trace_key()
         with _file_lock(self.path.with_suffix(".lock")):  # serializes chain head updates across threads/processes
-            last = _last_line(self.path)
+            last = _rotate_legacy_unsigned(self.path, self.run_id)
             raw_rec = {"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "run": self.run_id, "step": self.step,
                        "kind": kind, "cost_usd": round(self.cost, 4), **data,
                        "prev": _sha(last) if last else genesis(self.run_id)}

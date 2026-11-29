@@ -74,6 +74,7 @@ def redact_credentials(text: str) -> str:
 
 def safe_source_line(line: str) -> str | None:
     """Keep an exact quote only when it fits and passes outbound data checks."""
+    line = line.removesuffix("\r")
     if len(line) > 500 or "\ufffd" in line or any(ord(ch) < 32 and ch != "\t" for ch in line):
         return None
     try:

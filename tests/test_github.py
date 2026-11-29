@@ -33,7 +33,7 @@ class FakeGH:
                 {"number": 5, "title": "Discount missing on my order", "body": "Bought 10 mugs, no discount.",
                  "user": {"login": "pat"}, "html_url": f"https://github.com/{SLUG}/issues/5"},
                 {"number": 6, "title": "prOwl: earlier report", "body": f"old\n{github.MARK}"}],
-            f"repos/{SLUG}/actions/runs?branch=main&per_page=5": {"workflow_runs": []},
+            f"repos/{SLUG}/actions/runs?branch=main&status=completed&per_page=20": {"workflow_runs": []},
         }
 
     def __call__(self, args, payload=None):
@@ -497,7 +497,7 @@ def test_pr_only_mode_and_draft_ready_transition(hub):
     pr_path = f"repos/{SLUG}/pulls?state=open&per_page=50"
     pr = fake.data[pr_path][0]
     pr["draft"] = True
-    fake.data.pop(f"repos/{SLUG}/actions/runs?branch=main&per_page=5")
+    fake.data.pop(f"repos/{SLUG}/actions/runs?branch=main&status=completed&per_page=20")
     fake.data.pop(f"repos/{SLUG}/issues?state=open&per_page=100&sort=created&direction=desc")
     sentinel = Sentinel(w.repos, state_file=tmp_path / "sentinel.json", pr_only=True)
     assert w.poll(force=True) == [] and sentinel.poll() == []
@@ -524,7 +524,7 @@ def test_github_transport_cancels_a_running_process():
 def test_github_actions_failed_run_creates_ci_failure_and_excludes_lockfiles(hub, tmp_path):
     w, fake, bare, tmp_path = hub
     head_sha = subprocess.run(["git", "-C", str(bare), "rev-parse", "main"], capture_output=True, text=True).stdout.strip()
-    fake.data[f"repos/{SLUG}/actions/runs?branch=main&per_page=5"] = {
+    fake.data[f"repos/{SLUG}/actions/runs?branch=main&status=completed&per_page=20"] = {
         "workflow_runs": [{"id": 9001, "name": "CI", "head_sha": head_sha, "conclusion": "failure",
                            "html_url": "https://github.com/acme/shop/actions/runs/9001"}]
     }
@@ -729,3 +729,41 @@ def test_watch_nonfatal_pause_and_resume(tmp_path, monkeypatch):
     th.join(5)
     assert phases == ["paused", "resumed", "done"]
     trace.clear_kill()
+
+
+def test_issue_pagination_actions_filter_and_rate_limit_backoff(tmp_path, monkeypatch):
+    src, bare = tmp_path / "src", tmp_path / "remote.git"
+    make_demo_repo(src)
+    subprocess.run(["git", "clone", "-q", "--bare", str(src), str(bare)], check=True)
+    monkeypatch.setattr(github, "STATE", tmp_path / "gh.json")
+    monkeypatch.setattr(github, "mirror_rel", lambda slug: str(tmp_path / "mirror"))
+
+    page1 = [{"number": 1000 + i, "pull_request": {}, "title": f"PR {i}"} for i in range(100)]
+    page2 = [{"number": 2001, "title": "Paginated issue", "body": "found on page 2",
+              "user": {"login": "alex"}, "html_url": f"https://github.com/{SLUG}/issues/2001"}]
+    calls = []
+    rl_state = {"remaining": 1}
+
+    def runner(args, payload=None):
+        calls.append(args)
+        path = args[1] if len(args) > 1 and args[0] == "api" else ""
+        if path == f"repos/{SLUG}":
+            if rl_state["remaining"] > 0:
+                rl_state["remaining"] -= 1
+                raise github.GitHubError("API rate limit exceeded; retry-after: 0.01", http_status=429)
+            return json.dumps({"default_branch": "main"})
+        if path == f"repos/{SLUG}/pulls?state=open&per_page=50":
+            return json.dumps([])
+        if path == f"repos/{SLUG}/actions/runs?branch=main&status=completed&per_page=20":
+            return json.dumps({"workflow_runs": []})
+        if path == f"repos/{SLUG}/issues?state=open&per_page=100&sort=created&direction=desc":
+            return json.dumps(page1)
+        if path == f"repos/{SLUG}/issues?state=open&per_page=100&sort=created&direction=desc&page=2":
+            return json.dumps(page2)
+        raise AssertionError(f"unexpected gh call: {args}")
+
+    w = github.GitHubWatcher([SLUG], gh=github.GitHub(runner), remote=lambda s: str(bare))
+    events = w.poll(force=True)
+    assert [e["github"]["issue"] for e in events] == [2001]
+    assert any(f"repos/{SLUG}/actions/runs?branch=main&status=completed&per_page=20" in a for a in calls)
+    assert sum(1 for a in calls if a == ["api", f"repos/{SLUG}"]) == 2  # retried 429 once

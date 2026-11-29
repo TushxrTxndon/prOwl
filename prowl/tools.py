@@ -5,6 +5,7 @@ import difflib
 import functools
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -38,7 +39,7 @@ def _copy_ignore(dirpath: str, names: list[str]) -> set[str]:
     ignored: set[str] = set()
     parent_name = Path(dirpath).name
     for name in names:
-        if name in SKIP_DIRS or name in _SECRET_DIRS or name.endswith(".pyc"):
+        if name in SKIP_DIRS or name.lower() == ".git" or name in _SECRET_DIRS or name.endswith(".pyc"):
             ignored.add(name)
         elif name not in _SAFE_EXAMPLES and (
             guard.SECRET_FILE.search(name) or guard.SECRET_FILE.search(f"{parent_name}/{name}")
@@ -78,7 +79,8 @@ def _purge_unsafe_symlinks(dst: Path) -> int:
                         unsafe = True
                     else:
                         rel = resolved.relative_to(root).as_posix()
-                        if rel == ".git" or rel.startswith(".git/") or guard.SECRET_FILE.search(rel):
+                        rel_low = rel.lower()
+                        if rel_low == ".git" or rel_low.startswith(".git/") or guard.SECRET_FILE.search(rel):
                             unsafe = True
             except (OSError, RuntimeError):
                 unsafe = True
@@ -95,8 +97,32 @@ def _copy_tree(src: Path, dst: Path) -> None:
     _purge_unsafe_symlinks(dst)
 
 
+_GO_FAIL = re.compile(r"^---\s+FAIL:\s+(\S+)", re.M)
+_GO_PKG_FAIL = re.compile(r"^FAIL\t([^\s\[]+)", re.M)
+_GO_INDIVIDUAL = re.compile(r"^---\s+(?:PASS|FAIL):", re.M)
+_GO_PKG_LINE = re.compile(r"^(?:ok|FAIL)\s+\S+", re.M)
+_NODE_FAIL = re.compile(r"^\s*(?:✖|×|not ok \d+ -)\s+(.+?)(?:\s+\(\d+(?:\.\d+)?m?s\))?$", re.M)
+_JEST_FAIL = re.compile(r"^\s*●\s+(.+)$", re.M)
+_VITEST_FILE_FAIL = re.compile(r"^\s*FAIL\s+(\S.+)$", re.M)
+_NODE_TESTS_TOTAL = re.compile(r"^\s*ℹ\s+tests\s+(\d+)", re.M)
+_NODE_TESTS_SKIPPED = re.compile(r"^\s*ℹ\s+skipped\s+(\d+)", re.M)
+_TAP_TEST_LINE = re.compile(r"^(?:ok|not ok)\s+\d+\b", re.M)
+_JEST_TESTS_LINE = re.compile(r"^\s*Tests:\s+(.+)$", re.M)
+_JEST_VITEST_COUNT = re.compile(r"\b(\d+)\s+(passed|failed)\b")
+
+
 def failed_tests(out: str, junit_path: Path | None = None) -> set[str]:
     found = set(FAILED.findall(out))
+    if not found:
+        found = set(_GO_FAIL.findall(out))
+    if not found:
+        found = set(_GO_PKG_FAIL.findall(out))
+    if not found:
+        for rx in (_JEST_FAIL, _NODE_FAIL, _VITEST_FILE_FAIL):
+            hits = {m.strip() for m in rx.findall(out) if m.strip()}
+            if hits:
+                found = hits
+                break
     if not found and junit_path and junit_path.is_file():
         try:
             root = ET.fromstring(junit_path.read_text(encoding="utf-8", errors="replace"))
@@ -138,11 +164,25 @@ def commentable_lines(diff: str) -> dict[str, set[int]]:
 
 
 def tests_ran(out: str, junit_path: Path | None = None) -> int:
-    """Count executed tests (excluding skipped) from pytest summary lines or JUnit XML fallback."""
+    """Count executed tests (excluding skipped) from pytest, Node, Go, or JUnit XML."""
     for line in reversed(out.splitlines()):
         matches = _SUMMARY_COUNT.findall(line)
         if matches and (" in " in line or line.strip().startswith("=")):
             return sum(int(n) for n, _ in matches)
+    for line in reversed(_JEST_TESTS_LINE.findall(out)):
+        matches = _JEST_VITEST_COUNT.findall(line)
+        if matches:
+            return sum(int(n) for n, _ in matches)
+    if m := _NODE_TESTS_TOTAL.search(out):
+        total = int(m.group(1))
+        skipped = int(s.group(1)) if (s := _NODE_TESTS_SKIPPED.search(out)) else 0
+        return max(0, total - skipped)
+    if go_indiv := _GO_INDIVIDUAL.findall(out):
+        return len(go_indiv)
+    if go_pkg := _GO_PKG_LINE.findall(out):
+        return len(go_pkg)
+    if tap := _TAP_TEST_LINE.findall(out):
+        return len(tap)
     if junit_path and junit_path.is_file():
         try:
             root = ET.fromstring(junit_path.read_text(encoding="utf-8", errors="replace"))
@@ -283,13 +323,20 @@ def _win_assign_job(proc: subprocess.Popen):
         return None
 
 
+def _close_win_job(job) -> None:
+    if job and os.name == "nt":
+        try:
+            ctypes.windll.kernel32.CloseHandle(job)
+        except OSError:
+            pass
+
+
 def _kill_tree(proc: subprocess.Popen, job=None) -> None:
     if os.name == "nt":
         if job:
             try:
                 k32 = ctypes.windll.kernel32
                 k32.TerminateJobObject(job, 1)
-                k32.CloseHandle(job)
                 return
             except OSError:
                 pass
@@ -351,6 +398,8 @@ def _run_killable(cmd: list[str], cwd: Path, timeout: int, run_epoch: int | None
         except BaseException:
             _kill_tree(proc, job=job)
             raise
+        finally:
+            _close_win_job(job)
         log.seek(0)
         return proc.returncode, log.read()
 
@@ -498,12 +547,12 @@ def _ensure_image(trusted_base: Path | None, run_epoch: int | None = None) -> tu
         return SANDBOX_IMAGE, "pytest"
     try:
         present = image_present(tag)
-    except (OSError, subprocess.SubprocessError):
-        return SANDBOX_IMAGE, "pytest"
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ImageUnavailable(f"sandbox unavailable: could not check test image {tag}: {e}") from e
     if present:
         return tag, runner
     if os.getenv("PROWL_DOCKER_AUTOBUILD", "1") == "0":
-        return SANDBOX_IMAGE, "pytest"
+        raise ImageUnavailable(f"sandbox unavailable: test image {tag} is missing and PROWL_DOCKER_AUTOBUILD=0")
     if tag in _IMAGE_FAILED:  # deterministic: rebuilding on every poll would only burn minutes
         raise ImageUnavailable(_IMAGE_FAILED[tag])
     with tempfile.TemporaryDirectory(prefix="prowl-img-") as ctx_dir:
@@ -546,11 +595,7 @@ def _ensure_image(trusted_base: Path | None, run_epoch: int | None = None) -> tu
                 _stop(proc, None, job=job)
                 raise
             finally:
-                if job and os.name == "nt":
-                    try:
-                        ctypes.windll.kernel32.CloseHandle(job)
-                    except OSError:
-                        pass
+                _close_win_job(job)
             if proc.returncode != 0:
                 build_log.seek(0)
                 tail = build_log.read().strip()[-400:]
@@ -565,22 +610,29 @@ def _test_command(cwd: Path, out_dir: Path, run_epoch: int | None = None,
     mode = sandbox()
     if mode == "docker":
         tag, runner = _ensure_image(trusted_base, run_epoch=run_epoch)
-        name = f"prowl-test-{uuid.uuid4().hex[:8]}"
+        prefix = os.getenv("PROWL_TEST_CONTAINER_PREFIX", "prowl-test-")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", prefix):
+            prefix = "prowl-test-"
+        name = f"{prefix}{uuid.uuid4().hex[:8]}"
         extra_env: list[str] = []
         if runner == "node":
             inner = ["npm", "test"]
             extra_env = ["-e", "NODE_PATH=/deps/node_modules", "-e", "PATH=/deps/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
         elif runner == "go":
-            inner = ["go", "test", "./..."]
+            inner = ["go", "test", "-v", "./..."]
             extra_env = ["-e", "GOCACHE=/tmp/gocache", "-e", "GOPATH=/go", "-e", "GOMODCACHE=/go/pkg/mod"]
         else:
             inner = ["python", *PYTEST, "--junitxml=/out/junit.xml"]
+        work_src, out_src = str(cwd.resolve()), str(out_dir.resolve())
+        for mount_path in (work_src, out_src):
+            if "," in mount_path or '"' in mount_path:
+                raise ImageUnavailable(f"sandbox unavailable: Docker mount path contains unsupported character: {mount_path}")
         return [
             "docker", "run", "--rm", "--name", name, "--pull=never", "--network=none", "--read-only", "--tmpfs", "/tmp",
             "--user", _container_user(), "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--pids-limit=128",
             "--memory=512m", "--cpus=2", "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1", *extra_env,
-            "--mount", f"type=bind,source={cwd.resolve()},target=/work,readonly",
-            "--mount", f"type=bind,source={out_dir.resolve()},target=/out", "-w", "/work",
+            "--mount", f"type=bind,source={work_src},target=/work,readonly",
+            "--mount", f"type=bind,source={out_src},target=/out", "-w", "/work",
             tag, "sh", "-c", 'printf 1 > /out/.started; exec "$@"', "_", *inner,
         ], name
     junit = str(out_dir / "junit.xml")
@@ -613,9 +665,11 @@ def _stop(proc: subprocess.Popen, container: str | None, job=None) -> None:
         pass
     if container:  # killing the docker client does not stop the container; stop it by name
         try:
-            subprocess.run(["docker", "kill", container], capture_output=True, timeout=30)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+            r = subprocess.run(["docker", "kill", container], capture_output=True, text=True, timeout=30)
+            if r.returncode != 0 and "No such container" not in (r.stderr or ""):
+                logging.getLogger(__name__).warning("docker kill %s exited %s: %s", container, r.returncode, (r.stderr or "").strip())
+        except (OSError, subprocess.TimeoutExpired) as e:
+            logging.getLogger(__name__).warning("docker kill %s failed: %s", container, e)
 
 
 def _run_suite(cwd: Path, run_epoch: int | None = None, untrusted: bool = False,
@@ -659,14 +713,13 @@ def _run_suite(cwd: Path, run_epoch: int | None = None, untrusted: bool = False,
                 _stop(proc, container, job=job)
                 raise
             finally:
-                if job and os.name == "nt":
-                    try:
-                        ctypes.windll.kernel32.CloseHandle(job)
-                    except OSError:
-                        pass
+                _close_win_job(job)
             log.seek(0)
             out = log.read()
-        started = (out_dir / ".started").exists() or (out_dir / "junit.xml").exists()
+        started_flag = out_dir / ".started"
+        junit_file = out_dir / "junit.xml"
+        started = ((not started_flag.is_symlink() and started_flag.exists())
+                   or (not junit_file.is_symlink() and junit_file.exists()))
         if container and proc.returncode == 125 and not started:  # docker itself failed: not a test result
             return None, f"sandbox unavailable: {out.strip()[-400:]} (run `python -m prowl sandbox`, or PROWL_SANDBOX=host)", 0, set()
         junit = out_dir / "junit.xml"
@@ -709,7 +762,7 @@ def _extract_trusted_lockfiles(repo: Path, ref: str, dst: Path) -> Path | None:
         mode, obj_type, _, name = parts
         if obj_type != "blob" or mode not in ("100644", "100755"):
             continue
-        if name in ("pyproject.toml", "package-lock.json", "go.mod", "go.sum") or (
+        if name in ("pyproject.toml", "package.json", "package-lock.json", "go.mod", "go.sum") or (
             name.startswith("requirements") and name.endswith(".txt")
         ):
             wanted.append(name)
@@ -846,6 +899,8 @@ class Workspace:
             if getattr(self, attr) is not None:
                 continue
             with tempfile.TemporaryDirectory(prefix="compare-", dir=self.run_dir) as scratch:
+                if os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0:
+                    os.chmod(scratch, 0o755)
                 dst = Path(scratch) / "code"
                 checkout(self.repo, ref, dst)
                 code, out, ran, failed = _run_suite(dst, run_epoch=self.run_epoch, untrusted=True,
@@ -989,7 +1044,10 @@ class Workspace:
         n = src.count(old_text)
         if n != 1:
             return f"error: old_text matched {n} times; it must match exactly once"
-        p.write_text(src.replace(old_text, new_text), encoding="utf-8", newline="\n")
+        updated = src.replace(old_text, new_text)
+        if len(guard.SKIP_MARKERS.findall(updated)) > len(guard.SKIP_MARKERS.findall(src)):
+            raise guard.Blocked("policy: adding skip/xfail markers or forced exits is not allowed")
+        p.write_text(updated, encoding="utf-8", newline="\n")
         return f"edited {path}"
 
     def run_tests(self) -> str:
@@ -1063,8 +1121,12 @@ class Workspace:
                     dst.unlink(missing_ok=True)
             subprocess.run([*GIT, "-C", str(wt), "add", "-A"], check=True, capture_output=True)
             self._halt_if_killed("git commit")
-            subprocess.run([*GIT, "-C", str(wt), "commit", "-q", "-m", f"{title}\n\n{body}\n\nOpened by prOwl (AI agent)."],
-                           check=True, capture_output=True)
+            try:
+                subprocess.run([*GIT, "-C", str(wt), "commit", "-q", "-m", f"{title}\n\n{body}\n\nOpened by prOwl (AI agent)."],
+                               check=True, capture_output=True)
+            except subprocess.CalledProcessError:
+                self._halt_if_killed("git commit")
+                raise
             self._halt_if_killed("retaining the fix branch")
             committed = True
         finally:
@@ -1146,8 +1208,9 @@ class Workspace:
         """New-side lines of the PR diff (merge base -> PR head). None when there is no PR diff to anchor to."""
         if self._commentable is None and self.review_base and self.ref:
             try:
-                diff = subprocess.run([*GIT, "-C", str(self.repo), "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U3",
-                                       "--end-of-options", self.review_base, self.ref], capture_output=True, text=True, check=True,
+                diff = subprocess.run([*GIT, "-C", str(self.repo), "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+                                       "--no-renames", "-U3", "--end-of-options", self.review_base, self.ref],
+                                      capture_output=True, text=True, check=True,
                                       encoding="utf-8", errors="replace").stdout
                 self._commentable = commentable_lines(diff)
             except (OSError, subprocess.CalledProcessError):
@@ -1160,13 +1223,13 @@ class Workspace:
             return
         lines_of = self.commentable()
         source = self.base if quote_source else self.ws
+        source_root = source.resolve()
         for i, f in enumerate(items, 1):
             p = guard.resolve(source, f["path"])
             if not p.is_file():
                 raise ValueError(f"finding {i}: {f['path']} is not a file in the workspace")
-            lines = p.read_text(encoding="utf-8", errors="replace").split("\n")
-            if lines[-1] == "":
-                lines.pop()
+            f["path"] = p.relative_to(source_root).as_posix()
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
             if f["line"] > len(lines):
                 raise ValueError(f"finding {i}: {f['path']} has {len(lines)} lines, not {f['line']}")
             f["anchored"] = lines_of is None or f["line"] in lines_of.get(f["path"], set())
@@ -1174,8 +1237,7 @@ class Workspace:
                 line = lines[f["line"] - 1]
                 if "suggestion" in f and f["suggestion"].replace("\r\n", "\n").removesuffix("\n") == line:
                     raise ValueError(f"finding {i}: suggestion is identical to the original line; remove or change it")
-                if f["anchored"]:
-                    f["source_line"] = review.safe_source_line(line)
+                f["source_line"] = review.safe_source_line(line)
 
     def post_report(self, kind: str, title: str, body: str, verdict: str | None = None, findings: list | None = None) -> str:
         if kind not in ("diagnosis", "review", "triage"):

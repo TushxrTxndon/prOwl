@@ -51,13 +51,27 @@ def build_site(out: Path = OUT, sources: list[Path] | None = None) -> int:
         (out / "data" / "runs" / f"{d.name}.json").write_text(json.dumps(detail, default=str), encoding="utf-8")
         shutil.copyfile(d / "trace.jsonl", out / "data" / "traces" / f"{d.name}.jsonl")  # byte for byte: the browser re-hashes it
         runs.append(detail["summary"])
-    state = {"static": True, "runs": runs, "pending": [], "sentinel": [], "killed": False, "watcher": {"alive": False}}
+    killbench = None
+    kb_path = ROOT / "tests" / "kill" / "RESULTS.md"
+    if kb_path.is_file():
+        kb_text = kb_path.read_text(encoding="utf-8")
+        m_model = re.search(r"\|\s*waiting on a model reply[^|]*\|\s*(\d+)\s*ms\s*\|", kb_text)
+        m_host = re.search(r"\|\s*running the test suite on the host[^|]*\|\s*(\d+)\s*ms\s*\|", kb_text)
+        if m_model and m_host:
+            killbench = {"model_ms": int(m_model.group(1)), "host_ms": int(m_host.group(1))}
+    state = {"static": True, "runs": runs, "pending": [], "sentinel": [], "killed": False,
+             "watcher": {"alive": False}, **({"killbench": killbench} if killbench else {})}
     (out / "data" / "state.json").write_text(json.dumps(state, default=str), encoding="utf-8")
     for asset in WEB_ASSETS.keys() - {"monitor.js"}:
         shutil.copyfile(PAGES["/walkthrough"].with_name(asset), out / asset)
     html = PAGES["/walkthrough"].read_text(encoding="utf-8")
     markers = f'<meta name="prowl-static" content="1">\n<meta http-equiv="Content-Security-Policy" content="{WEB_POLICY}">'
-    (out / "index.html").write_text(html.replace('<meta name="prowl-token" content="">', markers, 1),
-                                   encoding="utf-8", newline="\n")
+    html = html.replace('<meta name="prowl-token" content="">', markers, 1)
+    html = html.replace(
+        '<nav><a id="monitor-link" href="/">Open the full monitor</a><button class="kill" id="stop" type="button">Stop everything</button></nav>',
+        '<nav><span class="pill" title="Run locally with python -m prowl demo for the live monitor and Stop button">Static walkthrough (read-only)</span></nav>',
+        1,
+    )
+    (out / "index.html").write_text(html, encoding="utf-8", newline="\n")
     (out / ".nojekyll").write_text("", encoding="utf-8")
     return len(runs)

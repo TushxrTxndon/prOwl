@@ -7,16 +7,16 @@
 - ClaudeCodeBackend: Headless `claude -p` using JSON actions with built-in tools/hooks/MCP disabled.
 - ScriptedBackend: plays fixed or recorded actions. Used by the tests and for replaying a recorded run.
 """
+import http.client
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
 import time
-import urllib.error
-import urllib.request
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -71,18 +71,39 @@ def clip_bytes(text: str, n: int) -> str:
     return raw[: n - 3].decode("utf-8", "ignore") + "..."
 
 
+def _abort_conn(conn_box: dict) -> None:
+    with conn_box["lock"]:
+        conn_box["aborted"] = True
+        conn = conn_box.get("conn")
+    if conn is not None:
+        sock = getattr(conn, "sock", None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+
 def _post_with_retry(transport, url: str, headers: dict, body: bytes, retryable: set[int],
                      backoff: tuple[float, ...], run_epoch: int | None, label: str):
-    """Send an HTTP POST with 10ms kill-epoch polling and retryable-status backoff."""
+    """Send an HTTP POST with 10ms kill-epoch polling, TCP socket close on kill, and retryable-status backoff."""
     err = None
     for attempt in range(len(backoff)):
         if not is_live(run_epoch):
             return None
         box = {}
+        conn_box = {"conn": None, "aborted": False, "lock": threading.Lock()}
 
         def work():
             try:
-                box["r"] = transport(url, headers, body, 150)
+                if transport is http_post:
+                    box["r"] = http_post(url, headers, body, 150, conn_box=conn_box)
+                else:
+                    box["r"] = transport(url, headers, body, 150)
             except Exception as e:  # network errors and timeouts: retry
                 box["e"] = e
 
@@ -90,7 +111,12 @@ def _post_with_retry(transport, url: str, headers: dict, body: bytes, retryable:
         th.start()
         while th.is_alive():
             if not is_live(run_epoch):
-                return None  # abandon the in-flight call; its answer is never used
+                if transport is http_post:
+                    deadline = time.monotonic() + 0.5
+                    while th.is_alive() and time.monotonic() < deadline:
+                        _abort_conn(conn_box)
+                        th.join(0.01)
+                return None
             th.join(0.01)
         if "r" in box and box["r"][0] not in retryable:
             return box["r"]
@@ -176,13 +202,38 @@ class AnthropicBackend:
 
 
 # --------------------------------------------------------------------------------------------- Treg
-def http_post(url: str, headers: dict, body: bytes, timeout: float):
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+def http_post(url: str, headers: dict, body: bytes, timeout: float, *, conn_box: dict | None = None):
+    parsed = urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    host = parsed.hostname
+    if not host or scheme not in ("https", "http"):
+        raise ValueError(f"unsupported URL: {url}")
+    if scheme == "http" and not _is_localhost_url(url):
+        raise ValueError(f"refusing non-localhost http:// URL: {url}")
+    port = parsed.port or (443 if scheme == "https" else 80)
+    cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
+    conn = cls(host, port, timeout=timeout)
+    if conn_box is not None:
+        with conn_box["lock"]:
+            if conn_box.get("aborted"):
+                conn.close()
+                raise OSError("aborted")
+            conn_box["conn"] = conn
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()
-    except urllib.error.HTTPError as e:
-        return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()
+        conn.request("POST", path, body=body, headers=headers)
+        if conn_box is not None and conn_box.get("aborted"):
+            raise OSError("aborted")
+        resp = conn.getresponse()
+        raw = resp.read()
+        return resp.status, {k.lower(): v for k, v in resp.getheaders()}, raw
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass
 
 
 def parse_action(text: str):
@@ -550,6 +601,8 @@ class ScriptedBackend:
         if s.get("kill"):
             from .trace import kill
             kill("scripted test")
+            if self.i >= len(self.steps):
+                return None
             s = self.steps[self.i]
             self.i += 1
         if "say" in s:
