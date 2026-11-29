@@ -9,7 +9,7 @@
 
 Run prOwl on real GitHub repositories with sandboxed support for standard Python, Node.js, and Go test setups.
 
-**[Watch the 2:28 demo](docs/demo.mp4)** · **[Explore the recorded runs](https://tushxrtxndon.github.io/prOwl/site/)** · **[Run it locally](#quickstart)** · **[Safety and limits](#safety-and-limits)**
+**[Open the live walkthrough](https://tushxrtxndon.github.io/prOwl/site/)** · **[Watch the 2:28 demo](docs/demo.mp4)** · **[Run it locally](#quickstart)** · **[Safety and limits](#safety-and-limits)**
 
 [![CI](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml/badge.svg)](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml) · Python 3.12+ · [MIT](LICENSE) · [Agentware 2026 Developer Workflow](https://agentwarehack.com/brief/#the-six-tracks)
 
