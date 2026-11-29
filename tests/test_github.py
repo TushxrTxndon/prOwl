@@ -419,6 +419,16 @@ def test_discovery_recovers_without_duplicate_events_after_checkpoint_failure(tm
     assert list(inbox.glob("*.json")) == [queued]
 
 
+def test_one_ci_case_per_commit_whoever_notices_it(tmp_path, monkeypatch):
+    # live run: repo watch and GitHub Actions both saw one broken commit, and two identical fix PRs were opened
+    monkeypatch.setattr(daemon, "INBOX", tmp_path / "inbox")
+    base = {"type": "ci_failure", "repo": "sandbox/gh/acme__shop", "ref": "abc123", "signature": "t::x", "title": "t", "body": "b"}
+    daemon.enqueue_detected({**base, "source": "sentinel:abc123"})
+    daemon.enqueue_detected({**base, "source": "github:actions/9001"})
+    daemon.enqueue_detected({**base, "ref": "def456", "source": "sentinel:def456"})  # a new commit is a new case
+    assert len(list((tmp_path / "inbox").glob("*.json"))) == 2
+
+
 def test_pr_only_mode_and_draft_ready_transition(hub):
     w, fake, _, tmp_path = hub
     w.pr_only = True
@@ -456,11 +466,15 @@ def test_github_actions_failed_run_creates_ci_failure_and_excludes_lockfiles(hub
         "workflow_runs": [{"id": 9001, "name": "CI", "head_sha": head_sha, "conclusion": "failure",
                            "html_url": "https://github.com/acme/shop/actions/runs/9001"}]
     }
-    fake.logs[9001] = "\x1b[31mFAILED tests/test_pricing.py::test_bulk_discount_applies_at_threshold\x1b[0m\n"
+    # the real `gh run view --log-failed` shape: each line starts with the job, the step and a timestamp
+    fake.logs[9001] = ("pytest\tRun python -m pytest -q\t2026-11-29T09:55:30.3447682Z "
+                       "\x1b[31mFAILED tests/test_pricing.py::test_bulk_discount_applies_at_threshold - assert 10000 == 9000\x1b[0m\n")
     events = w.poll(force=True)
     ci_events = [e for e in events if e["type"] == "ci_failure"]
     assert len(ci_events) == 1 and ci_events[0]["source"] == "github:actions/9001"
-    assert "\x1b[" not in ci_events[0]["body"]
+    assert "\x1b[" not in ci_events[0]["body"] and "\t2026-" not in ci_events[0]["body"]
+    # live run: an unstripped prefix gave Actions its own signature, so repo watch's open fix did not dedupe it
+    assert ci_events[0]["signature"] == "tests/test_pricing.py::test_bulk_discount_applies_at_threshold"
     assert w.poll(force=True) == []
 
     # Verify Sentinel excludes lockfiles from PR diff and computes hashed fallback signatures

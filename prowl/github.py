@@ -28,6 +28,9 @@ SLUG = guard.SLUG_RE
 SYNC_EVERY_S = 30
 MAX_NEW_ISSUES = 5
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# `gh run view --log-failed` starts every line with "job<TAB>step<TAB>timestamp "; without stripping it, the
+# failing-test pattern (anchored at line start) never matches and the same failure gets a second signature
+LOG_PREFIX_RE = re.compile(r"^[^\t\n]*\t[^\t\n]*\t\d{4}-\d\d-\d\dT[\d:.]+Z ?", re.M)
 CRED = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]  # git auth via gh, no token here
 _PUBLISH_LOCK = threading.Lock()  # deliberately independent of the kill switch and signed trace locks
 
@@ -304,7 +307,7 @@ class GitHubWatcher:
             except GitHubError:
                 continue
             actions_seen.add(rid)
-            tail_log = ANSI_RE.sub("", raw_log or "")[-8000:]
+            tail_log = LOG_PREFIX_RE.sub("", ANSI_RE.sub("", raw_log or ""))[-8000:]
             sig = signature(tail_log)
             prev = memory.find(rel, sig)
             if prev and prev.get("outcome") == "fix_proposed" and branch_open(repo, prev.get("branch"), default):

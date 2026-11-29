@@ -74,7 +74,9 @@ def enqueue(event: dict, tag: str = "") -> None:
 def enqueue_detected(event: dict) -> None:
     """Persist one inbox item per observed revision, even if discovery repeats after a crash."""
     meta = event.get("github") or {}
-    key = [event[k] for k in ("type", "repo", "source")] + [event.get("ref"), event.get("base"), meta.get("base_ref")]
+    # a failing commit is one case, whether repo watch or GitHub Actions noticed it first
+    source = None if event["type"] == "ci_failure" else event["source"]
+    key = [event["type"], event["repo"], source, event.get("ref"), event.get("base"), meta.get("base_ref")]
     event_id = hashlib.sha256(json.dumps(key).encode()).hexdigest()[:24]
     name = f"detected-{event_id}-{event['type']}.json"
     with _file_lock(INBOX / ".discovery.lock"):
