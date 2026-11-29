@@ -657,19 +657,37 @@ def _test_command(cwd: Path, out_dir: Path, run_epoch: int | None = None,
     return [sys.executable, *PYTEST, f"--junitxml={junit}"], None
 
 
-def _stop(proc: subprocess.Popen, container: str | None, job=None) -> None:
+def _stop(proc: subprocess.Popen, container: str | None, job=None) -> bool:
     _kill_tree(proc, job=job)
     try:
         proc.wait(timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         pass
-    if container:  # killing the docker client does not stop the container; stop it by name
-        try:
-            r = subprocess.run(["docker", "kill", container], capture_output=True, text=True, timeout=30)
-            if r.returncode != 0 and "No such container" not in (r.stderr or ""):
-                logging.getLogger(__name__).warning("docker kill %s exited %s: %s", container, r.returncode, (r.stderr or "").strip())
-        except (OSError, subprocess.TimeoutExpired) as e:
-            logging.getLogger(__name__).warning("docker kill %s failed: %s", container, e)
+    if not container:
+        return True
+    # Docker owns the container after its client exits. Explicit removal waits for daemon cleanup.
+    deadline = time.monotonic() + 10
+    absent_once = False
+    try:
+        while time.monotonic() < deadline:
+            result = subprocess.run(["docker", "rm", "--force", container], capture_output=True, text=True,
+                                    timeout=max(0.1, deadline - time.monotonic()))
+            if result.returncode == 0:
+                return True
+            error = result.stderr.strip().lower()
+            if "no such container" in error:
+                if absent_once:
+                    return True
+                absent_once = True
+            elif "removal" not in error or "in progress" not in error:
+                break  # --rm can be removing the same container while we ask to remove it
+            else:
+                absent_once = False
+            time.sleep(0.05)
+        logging.getLogger(__name__).warning("Docker cleanup unconfirmed for %s", container)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        logging.getLogger(__name__).warning("Docker cleanup unconfirmed for %s: %s", container, e)
+    return False
 
 
 def _run_suite(cwd: Path, run_epoch: int | None = None, untrusted: bool = False,
@@ -703,11 +721,13 @@ def _run_suite(cwd: Path, run_epoch: int | None = None, untrusted: bool = False,
             try:
                 while proc.poll() is None:
                     if not is_live(run_epoch):
-                        _stop(proc, container, job=job)
-                        return None, "cancelled by kill switch", 0, set()
+                        removed = _stop(proc, container, job=job)
+                        note = "" if removed else "; Docker cleanup unconfirmed"
+                        return None, f"cancelled by kill switch{note}", 0, set()
                     if time.time() > deadline:
-                        _stop(proc, container, job=job)
-                        return None, f"tests timed out after {TEST_TIMEOUT_S}s", 0, set()
+                        removed = _stop(proc, container, job=job)
+                        note = "" if removed else "; Docker cleanup unconfirmed"
+                        return None, f"tests timed out after {TEST_TIMEOUT_S}s{note}", 0, set()
                     time.sleep(0.01)
             except BaseException:  # Ctrl+C: never leave an orphaned test process or container behind
                 _stop(proc, container, job=job)

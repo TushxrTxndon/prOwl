@@ -2,11 +2,12 @@
 import subprocess
 import threading
 import time
+import uuid
 
 import pytest
 
 from prowl import daemon, trace
-from prowl.tools import SANDBOX_IMAGE, docker_ready, run_pytest
+from prowl.tools import docker_ready, run_pytest
 
 requires_docker = pytest.mark.skipif(not docker_ready(), reason="Docker sandbox image not built")
 
@@ -31,11 +32,6 @@ def docker(monkeypatch):
     trace.clear_kill()
 
 
-def containers() -> list[str]:
-    out = subprocess.run(["docker", "ps", "-q", "--filter", f"ancestor={SANDBOX_IMAGE}"], capture_output=True, text=True)
-    return out.stdout.split()
-
-
 @requires_docker
 def test_test_code_has_no_network_no_writes_no_secrets(tmp_path, monkeypatch):
     monkeypatch.setenv("PROWL_FAKE_TOKEN", "abcd1234efgh5678")
@@ -46,7 +42,16 @@ def test_test_code_has_no_network_no_writes_no_secrets(tmp_path, monkeypatch):
 
 
 @requires_docker
-def test_kill_switch_stops_the_container_itself(tmp_path):
+def test_kill_switch_stops_the_container_itself(tmp_path, monkeypatch):
+    prefix = f"prowl-stop-test-{uuid.uuid4().hex[:8]}-"
+    monkeypatch.setenv("PROWL_TEST_CONTAINER_PREFIX", prefix)
+
+    def containers(*, all_states=False):
+        args = ["docker", "ps", "-q", "--filter", f"name={prefix}"]
+        if all_states:
+            args.append("--all")
+        return subprocess.check_output(args, text=True).split()
+
     (tmp_path / "test_hang.py").write_text("import time\n\ndef test_hang():\n    time.sleep(60)\n", encoding="utf-8")
     box = {}
     t = threading.Thread(target=lambda: box.update(res=run_pytest(tmp_path)))
@@ -60,7 +65,7 @@ def test_kill_switch_stops_the_container_itself(tmp_path):
     trace.kill("test")
     t.join(30)
     assert box["res"] == (None, "cancelled by kill switch")
-    assert containers() == [] and time.time() - pressed < 30
+    assert containers(all_states=True) == [] and time.time() - pressed < 30
 
 
 @requires_docker
