@@ -1,0 +1,6 @@
+# Same bytes on every OS: the demo and scenario repos are built from these files, and traces are hashed line by line
+* text=auto eol=lf
+*.png binary
+*.mp4 binary
+*.zip binary
+*.pdf binary

@@ -351,10 +351,13 @@ def verify_chain(path: Path, run_id: str | None = None, strict: bool = False) ->
     """Recompute the hash chain (and HMAC signatures when present).
     Returns {"ok", "records", "status", "bad_line", "signed"}.
     status: "intact", "broken" (a line was edited, removed, reordered, or forged), "unchained", or "empty"."""
-    return verify_trace(path.read_text(encoding="utf-8"), run_id, strict)
+    # a trace outside this machine's runs/ (committed evidence, a copy) may be signed with another machine's key
+    foreign = RUNS.resolve() not in path.resolve().parents
+    return verify_trace(path.read_text(encoding="utf-8"), run_id, strict, foreign_ok=foreign)
 
 
-def verify_trace(text: str, run_id: str | None = None, strict: bool = False, *, chain_only: bool = False) -> dict:
+def verify_trace(text: str, run_id: str | None = None, strict: bool = False, foreign_ok: bool = False, *,
+                 chain_only: bool = False) -> dict:
     """Verify an in-memory snapshot so callers can use the exact records they checked."""
     lines = [line for line in text.splitlines() if line.strip()]
     if not lines:
@@ -392,9 +395,12 @@ def verify_trace(text: str, run_id: str | None = None, strict: bool = False, *, 
         key = None if chain_only else _read_existing_trace_key()
         if key is None:  # signed on another machine (e.g. committed evidence): the chain checks out, signatures can't be checked here
             return {"ok": False, "records": len(lines), "status": "unverified", "bad_line": None, "head": expected, "signed": False}
-        for n, rec in enumerate(parsed, 1):
-            if not hmac.compare_digest(rec["sig"].encode("utf-8"), _record_sig(rec, key).encode("ascii")):
-                return {"ok": False, "records": len(lines), "status": "broken", "bad_line": n, "signed": False}
+        bad = [n for n, rec in enumerate(parsed, 1)
+               if not hmac.compare_digest(rec["sig"].encode("utf-8"), _record_sig(rec, key).encode("ascii"))]
+        if bad and foreign_ok and len(bad) == len(parsed):  # every line signed with a key this machine doesn't hold
+            return {"ok": False, "records": len(lines), "status": "unverified", "bad_line": None, "head": expected, "signed": False}
+        if bad:
+            return {"ok": False, "records": len(lines), "status": "broken", "bad_line": bad[0], "signed": False}
     ok = signed if strict else True
     return {"ok": ok, "records": len(lines), "status": "intact", "bad_line": None, "head": expected, "signed": signed}
 

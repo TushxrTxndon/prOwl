@@ -326,6 +326,17 @@ def test_hmac_audit_trail_catches_full_rewrite_and_preserves_legacy(tmp_path, mo
     assert trace.verify_chain(t.path)["status"] == "broken"
     t.path.write_text("\n".join(lines_raw) + "\n", encoding="utf-8")
 
+    # With another machine's key (a judge who has already run prOwl, so a key exists): committed evidence reads as
+    # signed elsewhere, while the same mismatch on one of this machine's own runs is still tampering
+    other_key = tmp_path / "outside" / "other.key"
+    other_key.write_text("ab" * 32, encoding="utf-8")
+    monkeypatch.setenv("PROWL_TRACE_KEY", str(other_key))
+    copy = tmp_path / "evidence" / "trace.jsonl"
+    copy.parent.mkdir()
+    copy.write_bytes(t.path.read_bytes())
+    assert trace.verify_chain(copy)["status"] == "unverified"
+    assert trace.verify_chain(t.path)["status"] == "broken"
+
     monkeypatch.setenv("PROWL_TRACE_KEY", str(key_file))
     lines = [_json.loads(l) for l in t.path.read_text(encoding="utf-8").splitlines()]
     lines[1]["text"] = "forged"
