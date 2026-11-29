@@ -156,6 +156,10 @@ def publishing() -> bool:
     return os.getenv("PROWL_GITHUB_PUBLISH", "").strip() == "1" and os.getenv("PROWL_BACKEND", "").strip().lower() != "replay"
 
 
+def requires_approval() -> bool:
+    return os.getenv("PROWL_GITHUB_HITL", "").strip() == "1"
+
+
 def _fit_payload_body(payload: dict, body_text: str, suffix: str = "") -> dict:
     """Ensure json.dumps(payload) fits guard.MAX_OUTBOUND_CHARS while keeping suffix intact."""
     marker = "\n\n... [truncated to fit GitHub limit]\n"
@@ -558,8 +562,7 @@ def _publish(event: dict, res: dict, gh: GitHub | None, live: bool | None, run_e
     if not acts:
         return []
     _restore_publication(box, acts)
-    hitl = os.getenv("PROWL_GITHUB_HITL", "").strip() == "1"
-    live = (publishing() and not hitl) if live is None else live
+    live = (publishing() and not requires_approval()) if live is None else live
     gh = gh or GitHub()
     repo, slug = ROOT / event["repo"], event["github"]["slug"]
     trace = Trace(res["run_id"])

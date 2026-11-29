@@ -142,10 +142,20 @@ def test_resume_and_hitl_approve_endpoints(base, tmp_path, monkeypatch):
 
     st, detail = call(base + "/api/run?id=" + run_res["run_id"])
     assert st == 200 and detail["publishing"] is True and len(detail["github_actions"]) == 1
+    assert detail["delivery"] == "staged"
     assert detail["chain"]["status"] == "intact" and detail["chain"]["signed"] is True
 
     st, approved = call(base + "/api/approve", {"run_id": run_res["run_id"]})
     assert st == 200 and approved["ok"] is True and len(called) == 1 and called[0][2] is True
+    assert approved["delivery"] == "published"
+
+    monkeypatch.setattr("prowl.github.publish", lambda *args, **kwargs: [
+        {"status": "done", "what": "branch pushed"},
+        {"status": "failed: timeout", "delivery": "unknown"},
+    ])
+    st, incomplete = call(base + "/api/approve", {"run_id": run_res["run_id"]})
+    assert st == 200 and incomplete["ok"] is False and incomplete["delivery"] == "unknown"
+    assert call(base + "/api/approve", ["unexpected JSON array"])[0] == 400
 
     # Already-done github.json refuses duplicate approve
     (box / "github.json").write_text(
@@ -216,5 +226,7 @@ def test_poll_reuses_completed_summaries_and_detects_new_evidence(tmp_path, monk
     assert finished["state"] == "escalated" and finished["revision"] != initial["revision"]
     receipt = dashboard.OUTBOX / run / "github.json"
     receipt.parent.mkdir(parents=True)
-    receipt.write_text("[]", encoding="utf-8")
-    assert dashboard._runs()[0]["revision"] != finished["revision"] and calls == [run, run]
+    receipt.write_text('[{"status":"dry-run"}]', encoding="utf-8")
+    staged, = dashboard._runs()
+    assert staged["revision"] != finished["revision"] and staged["delivery"] == "staged"
+    assert calls == [run, run]

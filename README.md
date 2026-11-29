@@ -128,10 +128,10 @@ To watch your own repo: `python -m prowl watch --repo path/to/repo`. For issues 
 gh auth login
 python -m prowl sandbox
 python -m prowl watch --github owner/repo --pr-only
-PROWL_GITHUB_HITL=1 python -m prowl watch --github owner/repo --pr-only --publish
+python -m prowl watch --github owner/repo --pr-only --publish --approve
 ```
 
-Try the dry run in a repository where you have permission to review. `--pr-only` fetches ready PRs and skips Actions and issues. Dry-run plans are in `outbox/<run>/github.md`. The last command stages publication for approval in the monitor. `--publish` with `PROWL_GITHUB_HITL=0` allows unattended posting. Use a GitHub identity scoped to the intended repository. The selected model provider receives the PR context that the reviewer reads.
+Try the dry run in a repository where you have permission to review. `--pr-only` fetches ready PRs and skips Actions and issues. Dry-run plans are in `outbox/<run>/github.md`. The last command stages publication for approval. The monitor shows the pending GitHub actions beside the selected review. Use **Needs attention** to find approvals, held publications, and escalations. `--publish` with `PROWL_GITHUB_HITL=0` allows unattended posting. Use a GitHub identity scoped to the intended repository. The selected model provider receives the PR context that the reviewer reads.
 
 The publisher records each write before sending it and saves each acknowledgement in `github.json`. Approving again after a definite rejection retries the remaining work. A confirmed push or draft is reused. On restart during publication, the watcher preserves the original run and stages any unsent actions for approval. A lost response leaves delivery uncertain and the operator can check GitHub for the outcome.
 

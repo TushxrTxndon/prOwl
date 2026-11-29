@@ -182,40 +182,32 @@ pre { background: #090E17; border: 1px solid var(--rule); border-radius: 4px; pa
 <body class="monitor">
 <a class="skip-link" href="#run">Skip to selected run</a>
 <header class="bar">
-  <div class="brand"><span class="eyes" aria-hidden="true"><i></i><i></i></span><h1>prOwl</h1><span>monitor</span></div>
+  <div class="brand"><span class="eyes" aria-hidden="true"><i></i><i></i></span><h1>prOwl</h1><span>Review desk</span></div>
   <p class="duty" id="duty"><span class="lamp" id="duty-lamp"></span><span id="duty-text">Connecting to the watcher…</span></p>
-  <dl class="tonight" id="tonight" aria-label="Today so far"></dl>
+  <span class="mode" id="publish-mode"></span>
   <a class="walk" href="/walkthrough">Walkthrough</a>
   <button class="kill" id="stop" type="button">Stop everything</button>
 </header>
 <p class="action-error" id="action-error" role="alert" hidden></p>
 <p class="banner" id="banner" role="alert" hidden></p>
 
-<section class="line" aria-labelledby="line-title">
-  <div class="line-head">
-    <h2 id="line-title">Workflow map</h2>
-    <p id="line-sub">Select a station to inspect the path of this run.</p>
-  </div>
-  <div class="line-scroll">
-    <svg id="line" viewBox="0 0 1240 262" role="group" aria-label="Workflow stations"></svg>
-  </div>
-  <p class="swipe">Swipe sideways to see the whole line.</p>
-  <div class="station-info" id="station-info" aria-live="polite"><p>Select a station to see what happens there.</p></div>
-</section>
-
 <main class="desk">
   <aside class="side">
     <section aria-labelledby="log-title">
-      <h2 id="log-title">Run library</h2>
+      <h2 id="log-title">Runs</h2>
+      <div class="run-filters" role="group" aria-label="Show runs">
+        <button type="button" data-filter="all" aria-pressed="true">All</button>
+        <button type="button" data-filter="attention" aria-pressed="false">Needs attention <span id="attention-count">0</span></button>
+      </div>
       <ol class="runs" id="runs"></ol>
       <p class="queue" id="queue"></p>
     </section>
-    <section aria-labelledby="watch-title">
-      <h2 id="watch-title">Repo watch</h2>
+    <details class="side-tools">
+      <summary>Repository activity</summary>
       <ol class="feed" id="feed"></ol>
-    </section>
-    <section aria-labelledby="hand-title">
-      <h2 id="hand-title">Hand over an issue</h2>
+    </details>
+    <details class="side-tools" id="issue-control">
+      <summary>Hand over an issue</summary>
       <form class="handover" id="handover">
         <label for="i-repo">Repository</label>
         <select id="i-repo" name="repo"></select>
@@ -226,16 +218,23 @@ pre { background: #090E17; border: 1px solid var(--rule); border-radius: 4px; pa
         <button type="submit">Hand over issue</button>
         <p class="form-msg" id="form-msg" aria-live="polite"></p>
       </form>
-    </section>
+    </details>
   </aside>
 
   <section class="run" id="run" aria-labelledby="run-title">
-    <p class="empty" id="run-empty">Nothing has run yet. Start the watcher with <code>python -m prowl watch</code>, or hand over an issue.</p>
+    <p class="empty" id="run-empty"><strong>Waiting for the first run</strong><span>Start the watcher with <code>python -m prowl watch</code>, or <a href="/walkthrough">open the walkthrough</a>.</span></p>
     <div id="run-body" hidden>
-      <div class="run-head"><h2 id="run-title"></h2></div>
+      <div class="run-head"><h2 id="run-title" tabindex="-1"></h2></div>
       <div class="run-meta" id="run-meta"></div>
       <div class="gauges" id="gauges"></div>
       <div id="review-overview"></div>
+      <section class="publish-card" id="publish-card" aria-labelledby="publish-title" hidden>
+        <div class="publish-heading"><h3 id="publish-title">GitHub publication</h3>
+          <a id="publish-target" target="_blank" rel="noopener" hidden>Open the pull request ↗</a></div>
+        <div id="publish-actions"></div>
+        <button type="button" class="approve" id="approve-publish" hidden>Approve &amp; publish</button>
+        <p class="form-msg" id="approve-msg" role="status" tabindex="-1"></p>
+      </section>
       <div class="tabs" role="tablist" aria-label="Run views">
         <button role="tab" id="tab-steps" aria-selected="true" aria-controls="panel" data-tab="steps">Steps</button>
         <button role="tab" id="tab-result" aria-selected="false" aria-controls="panel" data-tab="result">Result</button>
@@ -245,6 +244,17 @@ pre { background: #090E17; border: 1px solid var(--rule); border-radius: 4px; pa
     </div>
   </section>
 </main>
+<details class="line workflow-map">
+  <summary>Workflow map</summary>
+  <div class="line-head">
+    <p id="line-sub">Select a station to inspect the path of this run.</p>
+  </div>
+  <div class="line-scroll">
+    <svg id="line" viewBox="0 0 1240 262" role="group" aria-label="Workflow stations"></svg>
+  </div>
+  <p class="swipe">Swipe sideways to see the whole line.</p>
+  <div class="station-info" id="station-info" aria-live="polite"><p>Select a station to see what happens there.</p></div>
+</details>
 
 <script>
 "use strict";
@@ -254,7 +264,7 @@ const money = n => "$" + Number(n || 0).toFixed(2);
 const hhmm = t => (t || "").slice(11, 16);
 
 const TYPE = { ci_failure: "CI failure", pull_request: "Pull request", issue: "Issue" };
-const OUTCOME = { fix_proposed: "Fix proposed", "report:review": "Review posted", "report:triage": "Triage posted",
+const OUTCOME = { fix_proposed: "Fix proposed", "report:review": "Review ready", "report:triage": "Triage posted",
   "report:diagnosis": "Diagnosis posted", escalated: "Needs you", killed: "Stopped", backend_error: "Model unavailable", running: "Working" };
 const lampFor = s => s === "running" ? "live" : s === "escalated" ? "warn" : (s === "killed" || s === "backend_error") ? "stop" : "ok";
 const DOCS = { "pull_request.md": "Pull request", "fix.patch": "The fix", "review.md": "Review", "triage.md": "Triage",
@@ -317,7 +327,9 @@ function pickStation(k) {
   renderStationInfo();
 }
 function stationCounts() {
-  const today = todaysRuns(), c = {};
+  const date = new Date();
+  const day = `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, "0")}${String(date.getDate()).padStart(2, "0")}`;
+  const today = S.runs.filter(r => r.id.startsWith(day)), c = {};
   c.repo = today.filter(r => /^(sentinel|branch):/.test(r.source || "")).length;
   c.inbox = today.length - c.repo;
   c.queue = (S.pending || []).length;
@@ -368,6 +380,8 @@ function journey(sum, recs) {
   return { st, lit, here };
 }
 function paintLine(sum, recs) {
+  if (!document.querySelector(".workflow-map").open) return;
+  if (!$("train")) drawLine();
   const j = sum ? journey(sum, recs) : { st: {}, lit: new Set(), here: null };
   for (const k of Object.keys(ST)) $("st-" + k).setAttribute("class", "st " + (j.st[k] || "") + (k === picked ? " picked" : ""));
   for (const id of Object.keys(TRACKS)) $("trk-" + id).classList.toggle("lit", j.lit.has(id));
@@ -384,13 +398,15 @@ function paintLine(sum, recs) {
 }
 
 /* ---------- state ---------- */
-let S = { runs: [], pending: [] }, selected = null, pinned = false, detail = null, tab = "steps", onlyProblems = false, showAll = false;
+let S = { runs: [], pending: [] }, selected = null, pinned = false, detail = null, tab = "steps";
+let onlyProblems = false, showAll = false, filter = "all", connected = false;
+const publishRequests = new Set(), publishMessages = new Map();
+const needsAttention = r => (S.publishing && r.delivery === "staged") ||
+  ["unknown", "blocked"].includes(r.delivery) || ["escalated", "backend_error", "error"].includes(r.state);
+const runLabel = r => ({staged: S.publishing ? "Awaiting approval" : "Dry run", sending: "Publishing",
+  published: "Published", unknown: "Delivery unconfirmed", blocked: "Publication blocked"})[r.delivery] ||
+  OUTCOME[r.state] || r.state || "Unknown";
 const open = new Set();
-
-function todaysRuns() {
-  const d = new Date(), day = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
-  return (S.runs || []).filter(r => r.id.startsWith(day));
-}
 
 function renderTop() {
   const w = S.watcher || {};
@@ -400,11 +416,7 @@ function renderTop() {
   else text = "Off duty. Start it with <code>python -m prowl watch</code> (or <code>--offline</code>)";
   $("duty-lamp").className = "lamp " + lamp;
   $("duty-text").innerHTML = text;
-  const t = todaysRuns();
-  const items = [["Runs today", t.length], ["Fixes", t.filter(r => r.state === "fix_proposed").length],
-    ["Reports", t.filter(r => (r.state || "").startsWith("report:")).length], ["Need you", t.filter(r => r.state === "escalated").length],
-    ["Spent", money(t.reduce((a, r) => a + (r.cost_usd || 0), 0))]];
-  $("tonight").innerHTML = items.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
+  $("publish-mode").textContent = !S.publishing ? "Dry run" : S.approval_required ? "Approval mode" : "Auto-publish";
   const stop = $("stop");
   stop.disabled = !!S.killed; stop.textContent = S.killed ? "Stopped" : "Stop everything";
   const b = $("banner");
@@ -439,13 +451,16 @@ function renderRuns() {
   const focused = $("runs").contains(document.activeElement) && document.activeElement.dataset.id;
   renderRepoSelect();
   const list = $("runs");
-  const shown = showAll ? S.runs : S.runs.slice(0, 10);
-  if (!S.runs.length) { list.innerHTML = `<li class="empty">No runs yet.</li>`; }
+  const attention = S.runs.filter(needsAttention);
+  $("attention-count").textContent = attention.length;
+  const pool = filter === "attention" ? attention : S.runs;
+  const shown = showAll ? pool : pool.slice(0, 10);
+  if (!pool.length) list.innerHTML = `<li class="empty">${filter === "attention" ? "You’re caught up." : "No runs yet."}</li>`;
   else list.innerHTML = shown.map(r => `<li><button type="button" data-id="${esc(r.id)}" aria-current="${r.id === selected}">
-      <span class="lamp ${lampFor(r.state)}" aria-hidden="true"></span><span class="t">${esc(r.title)}</span>
-      <span class="m"><span>${esc(TYPE[r.type] || r.type || "")}</span><span>${esc(OUTCOME[r.state] || r.state)}</span>
-      <span>${hhmm(r.started)}</span><span>${money(r.cost_usd)}</span></span></button></li>`).join("")
-    + (S.runs.length > 10 ? `<li><button class="show-all" type="button" id="show-all">${showAll ? "Show the latest 10" : `Show all ${S.runs.length} runs`}</button></li>` : "");
+      <span class="lamp ${needsAttention(r) ? "warn" : lampFor(r.state)}" aria-hidden="true"></span><span class="t">${esc(r.title)}</span>
+      <span class="m"><span>${esc(runLabel(r))}</span><span>${esc(TYPE[r.type] || r.type || "")}</span>
+      <span>${esc(hhmm(r.started))}</span></span></button></li>`).join("")
+    + (pool.length > 10 ? `<li><button class="show-all" type="button" id="show-all">${showAll ? "Show the latest 10" : `Show all ${pool.length} runs`}</button></li>` : "");
   if (focused) $("runs").querySelector(`button[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   const p = S.pending || [];
   $("queue").textContent = p.length ? `${p.length} in queue: ${p.map(e => (e.active ? "[running] " : "") + e.title).join("; ")}` : "";
@@ -583,24 +598,13 @@ function stepsHtml(recs) {
 }
 
 function resultHtml() {
-  const s = detail.summary, files = detail.outbox || {}, acts = detail.github_actions || [];
+  const s = detail.summary, files = detail.outbox || {};
   let html = "";
   const verification = detail.records.find(r => r.kind === "independent_verification");
   if (verification)
     html += `<div class="verify"><span class="lamp ${verification.passed ? "ok" : "stop"}" aria-hidden="true"></span>${esc(verificationLabel(verification, s.type === "pull_request"))}</div>`;
-  if (acts.length) {
-    const pending = acts.some(a => a.status === "dry-run");
-    html += `<div class="hitl"><h3>GitHub actions</h3><ul>` + acts.map(a =>
-      `<li><strong>${esc(a.status || "planned")}</strong>: ${esc(a.what || "")}${a.url ? ` (${esc(a.url)})` : ""}${a.note ? ` — ${esc(a.note)}` : ""}</li>`
-    ).join("") + `</ul>`;
-    if (pending) {
-      if (detail.publishing) html += `<button type="button" class="approve" id="approve-publish" data-run="${esc(s.id)}">Approve &amp; Publish</button>`;
-      else html += `<p class="note">Dry-run mode: restart with <code>--publish</code> (or <code>PROWL_GITHUB_PUBLISH=1</code>) to enable 1-click publishing.</p>`;
-    }
-    html += `<p class="form-msg" id="approve-msg" aria-live="polite"></p></div>`;
-  }
   // the pull request already contains the diff, so the raw patch is only shown on its own
-  const names = Object.keys(files).filter(n => !(n === "fix.patch" && files["pull_request.md"]) && !(n === "fixup.patch" && files["fixup.md"]));
+  const names = Object.keys(files).filter(n => n !== "github.md").filter(n => !(n === "fix.patch" && files["pull_request.md"]) && !(n === "fixup.patch" && files["fixup.md"]));
   for (const name of names) {
     const body = name.endsWith(".patch") ? `<pre class="diff">${diffHtml(files[name])}</pre>` : `<div class="md">${md(files[name])}</div>`;
     html += `<article class="doc"><h3>${esc(DOCS[name] || name)}</h3>${body}</article>`;
@@ -620,23 +624,72 @@ function chainHtml(c, id) {
   return text ? `<p class="note ${c.status === "intact" ? "good" : c.status === "broken" ? "bad" : ""}">${esc(text)} Check it yourself: <code>python -m prowl audit ${esc(id)}</code></p>` : "";
 }
 
+function renderPublication() {
+  const actions = detail?.github_actions || [];
+  $("publish-card").hidden = !actions.length;
+  if (!actions.length) return;
+  const id = detail.summary.id;
+  const pending = publishRequests.has(id);
+  const githubUrl = detail.records.find(r => r.kind === "run_start")?.event?.github?.url;
+  const target = $("publish-target");
+  target.hidden = typeof githubUrl !== "string" || !/^https:\/\/github\.com\//i.test(githubUrl);
+  if (!target.hidden) target.href = githubUrl;
+  const delivery = detail.delivery;
+  const staged = delivery === "staged";
+  const enabled = detail.publishing && S.publishing;
+  const button = $("approve-publish");
+  button.hidden = !staged || !enabled;
+  button.disabled = pending || !connected || !!S.killed;
+  button.textContent = pending ? "Publishing…" : "Approve & publish";
+  const labels = {done: "Published", "dry-run": "Staged", sending: "Sending"};
+  const markup = `<ul class="publication-list">${actions.map(action => {
+    const status = labels[action.status] || (action.status ? action.status.split(":", 1)[0] : "Queued");
+    const link = typeof action.url === "string" && /^https:\/\/github\.com\//i.test(action.url)
+      ? `<a href="${esc(action.url)}" target="_blank" rel="noopener">Open on GitHub ↗</a>` : "";
+    const reason = action.note || (status !== labels[action.status] ? action.status?.split(": ").slice(1).join(": ") : "");
+    const kind = action.path?.endsWith("/reviews") ? "Post the pull request review" :
+      action.path?.endsWith("/pulls") ? "Open a draft pull request" : action.do === "push" ? "Push the agent’s branch" : action.what;
+    const branch = action.do === "push" ? action.branch : action.path?.endsWith("/pulls") ? action.payload?.base : "";
+    return `<li><span class="publish-status" data-status="${esc(status)}">${esc(status)}</span>
+      <div><strong>${esc(kind || "")}</strong>${branch ? ` <code>${esc(branch)}</code>` : ""}${reason ? `<p>${esc(reason)}</p>` : ""}${link}</div></li>`;
+  }).join("")}</ul>`;
+  const list = $("publish-actions");
+  if (list.rendered !== markup) { list.innerHTML = markup; list.rendered = markup; }
+  const message = publishMessages.get(id);
+  const guidance = {
+    sending: "A write is in progress. Check GitHub if it remains in this state.",
+    unknown: "GitHub delivery is unconfirmed. Check the remote result before retrying.",
+    blocked: "Publication stopped. See the affected action above.",
+    published: "GitHub confirmed all actions."
+  };
+  const text = pending ? "Waiting for GitHub…" : message || (staged && !enabled ? "Dry run. Start the watcher with --publish --approve to publish from here."
+    : staged && S.killed ? "Resume watching before approving." : guidance[delivery] || "");
+  if ($("approve-msg").textContent !== text) $("approve-msg").textContent = text;
+}
+
 function renderRun() {
   const has = !!detail;
   $("run-empty").hidden = has; $("run-body").hidden = !has;
   paintLine(has ? detail.summary : null, has ? detail.records : []);
   if (!has) return;
   const s = detail.summary;
+  const event = detail.records.find(r => r.kind === "run_start")?.event;
+  renderPublication();
   $("run-title").textContent = s.title;
   const overview = $("review-overview");
   const markup = reviewOverviewHtml(detail);
   if (overview.rendered !== markup) { overview.innerHTML = markup; overview.rendered = markup; }
   $("run-meta").innerHTML = `<span class="state"><span class="lamp ${lampFor(s.state)}" aria-hidden="true"></span>${esc(OUTCOME[s.state] || s.state)}</span>
-    <span>${esc(TYPE[s.type] || s.type || "")}</span><span>${esc(s.repo || "")}</span><span>Started ${hhmm(s.started)}</span>
+    <span>${esc(TYPE[s.type] || s.type || "")}</span><span>${esc(event?.github?.slug || s.repo || "")}</span><span>Started ${hhmm(s.started)}</span>
     <span>${esc(s.backend || "")} ${s.model ? "(" + esc(s.model) + ")" : ""}</span>`;
   const sp = Math.min(100, 100 * (s.step || 0) / (s.max_steps || 30)), cp = Math.min(100, 100 * (s.cost_usd || 0) / (s.max_cost || 1));
   $("gauges").innerHTML = `<div class="gauge${sp > 75 ? " hot" : ""}" role="img" aria-label="${s.step} of ${s.max_steps} steps used">Steps ${s.step} of ${s.max_steps}<div class="bar-o"><div class="bar-i" style="width:${sp}%"></div></div></div>
     <div class="gauge${cp > 75 ? " hot" : ""}" role="img" aria-label="${money(s.cost_usd)} of ${money(s.max_cost)} spent">Spent ${money(s.cost_usd)} of ${money(s.max_cost)}<div class="bar-o"><div class="bar-i" style="width:${cp}%"></div></div></div>`;
-  for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", b.dataset.tab === tab);
+  for (const b of document.querySelectorAll(".tabs button")) {
+    b.setAttribute("aria-selected", b.dataset.tab === tab);
+    b.tabIndex = b.dataset.tab === tab ? 0 : -1;
+  }
+  $("panel").setAttribute("aria-labelledby", `tab-${tab}`);
   const panel = $("panel");
   if (tab === "steps") panel.innerHTML = `<label class="filter"><input type="checkbox" id="only"${onlyProblems ? " checked" : ""}> Show only blocks, errors and stops</label>` + stepsHtml(detail.records);
   else if (tab === "result") panel.innerHTML = resultHtml();
@@ -676,12 +729,15 @@ const tick = watchState(async () => {
   try { S = await getJSON("/api/state"); }
   catch {
     lastState = null;
+    connected = false;
+    renderPublication();
     $("duty-text").textContent = "Connection lost. Reload or reconnect to try again.";
     $("duty-lamp").className = "lamp stop";
     return;
   }
+  connected = true;
   if (!pinned || !S.runs.some(r => r.id === selected)) {
-    const next = (S.runs.find(r => r.state === "running") ||  S.runs[0] || {}).id || null;
+    const next = (S.runs.find(needsAttention) || S.runs.find(r => r.state === "running") || S.runs[0] || {}).id || null;
     if (next !== selected) {  selected = next; }
   }
   const { now, ...visible } = S;
@@ -689,6 +745,7 @@ const tick = watchState(async () => {
   if (lastState !== key) {
     renderTop();
     renderRuns();
+    renderPublication();
     if (detail) paintLine(detail.summary, detail.records);
     if (picked) renderStationInfo();
     lastState = key;
@@ -697,6 +754,14 @@ const tick = watchState(async () => {
 }, true);
 
 /* ---------- events ---------- */
+document.querySelector(".run-filters").addEventListener("click", e => {
+  const button = e.target.closest("button[data-filter]");
+  if (!button) return;
+  filter = button.dataset.filter;
+  showAll = false;
+  document.querySelectorAll(".run-filters button").forEach(b => b.setAttribute("aria-pressed", b === button));
+  renderRuns();
+});
 $("runs").addEventListener("click", e => {
   if (e.target.id === "show-all") { showAll = !showAll; renderRuns(); return; }
   const b = e.target.closest("button[data-id]"); if (!b) return;
@@ -719,21 +784,35 @@ document.querySelector(".tabs").addEventListener("keydown", e => {
   tab = next.dataset.tab; syncHash(); renderRun(); next.focus();
 });
 $("panel").addEventListener("change", e => { if (e.target.id === "only") { onlyProblems = e.target.checked; renderRun(); } });
-$("panel").addEventListener("click", async e => {
+$("panel").addEventListener("click", e => {
   const m = e.target.closest("button.more");
-  if (m) { const p = $(m.dataset.why); const clamped = p.classList.toggle("clamp"); m.textContent = clamped ? "Show all" : "Show less"; return; }
-  const a = e.target.closest("#approve-publish");
-  if (!a) return;
-  a.disabled = true;
-  const msg = $("approve-msg");
-  if (msg) { msg.className = "form-msg"; msg.textContent = "Publishing…"; }
+  if (m) { const p = $(m.dataset.why); const clamped = p.classList.toggle("clamp"); m.textContent = clamped ? "Show all" : "Show less"; }
+});
+$("approve-publish").addEventListener("click", async () => {
+  const id = detail?.summary.id;
+  const button = $("approve-publish");
+  if (!id || publishRequests.has(id) || button.disabled) return;
+  const restoreFocus = document.activeElement === button;
+  publishRequests.add(id);
+  publishMessages.delete(id);
+  pinned = true;
+  renderPublication();
   try {
-    await getJSON("/api/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ run_id: a.dataset.run }) });
-    await showSelected(true);
-    await tick();
+    const result = await getJSON("/api/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ run_id: id }) });
+    if (detail?.summary.id === id) {
+      detail = { ...detail, github_actions: result.actions, delivery: result.delivery };
+    }
   } catch (err) {
-    if (msg) { msg.className = "form-msg err"; msg.textContent = err.message; }
-    a.disabled = false;
+    publishMessages.set(id, err.message);
+    if (detail?.summary.id === id) await showSelected(true);
+  } finally {
+    publishRequests.delete(id);
+    renderPublication();
+    if (detail?.summary.id === id && restoreFocus &&
+        (document.activeElement === document.body || document.activeElement === button)) {
+      (button.hidden || button.disabled ? $("approve-msg") : button).focus({ preventScroll: true });
+    }
+    void tick();
   }
 });
 $("panel").addEventListener("toggle", e => { const k = e.target.dataset && e.target.dataset.key; if (k) e.target.open ? open.add(k) : open.delete(k); }, true);
@@ -767,7 +846,7 @@ $("handover").addEventListener("submit", async e => {
   finally { submit.disabled = false; }
 });
 
-drawLine();
+document.querySelector(".workflow-map").addEventListener("toggle", () => paintLine(detail?.summary, detail?.records || []));
 tick();
 
 </script>

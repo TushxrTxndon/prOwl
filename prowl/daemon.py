@@ -227,8 +227,10 @@ def watch(repos: list[str], port: int | None, poll_s: float = 5.0, github_slugs:
     sentinel = Sentinel(repos, pr_only=pr_only, deliver=enqueue_detected) if repos else None
     print(f"watching {', '.join(repos) or 'no repos'} + inbox/ (Ctrl+C or Stop everything)", flush=True)
     if hub:
-        print("GitHub: " + ("PUBLISHING results (reviews, draft PRs, issue comments)" if github.publishing()
-                            else "dry run, results are written to outbox/<run>/github.md only (add --publish to post)"), flush=True)
+        mode = ("dry run. GitHub actions are saved to the outbox." if not github.publishing() else
+                "approval required. Review staged actions in the monitor." if github.requires_approval() else
+                "auto-publish. Results are sent to GitHub.")
+        print(f"GitHub: {mode}", flush=True)
     stop_hb = threading.Event()
     hb_path = HOME / "runs" / "watcher.json"
 

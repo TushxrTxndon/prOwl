@@ -75,8 +75,34 @@ def _summary(path: Path, revision: tuple) -> dict:
 
 
 @lru_cache(maxsize=2)
-def _recent_sentinel(path: Path, revision: tuple) -> list[dict]:
-    return [r for r in _read("_sentinel") if r.get("kind") != "run_start"][-12:]
+def _recent_activity(path: Path, revision: tuple) -> list[dict]:
+    return [r for r in _read(path.parent.name) if r.get("kind") != "run_start"][-12:]
+
+
+@lru_cache(maxsize=128)
+def _publication(path: Path, revision: tuple) -> list[dict]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return data if isinstance(data, list) and all(isinstance(row, dict) for row in data) else []
+
+
+def delivery_state(actions: list[dict]) -> str | None:
+    """One state for the operator inbox and the approval response."""
+    if not actions:
+        return None
+    if any(action.get("delivery") == "unknown" for action in actions):
+        return "unknown"
+    if any(action.get("delivery") == "sending" for action in actions):
+        return "sending"
+    if all(action.get("status") == "done" for action in actions):
+        return "published"
+    if any(str(action.get("status", "")).startswith(("skipped:", "failed:", "cancelled:")) for action in actions):
+        return "blocked"
+    if any(action.get("status") == "dry-run" for action in actions):
+        return "staged"
+    return None
 
 
 def _runs() -> list[dict]:
@@ -89,7 +115,9 @@ def _runs() -> list[dict]:
             publication = _revision(receipt) if receipt.is_file() else ()
         except FileNotFoundError:
             continue
-        runs.append({**summary, "revision": ":".join(map(str, revision + publication))})
+        actions = _publication(receipt, publication) if publication else []
+        runs.append({**summary, "revision": ":".join(map(str, revision + publication)),
+                     "delivery": delivery_state(actions)})
         if len(runs) == 60:
             break
     return runs
@@ -127,14 +155,18 @@ def _pending() -> list[dict]:
 
 
 def state() -> dict:
-    try:
-        path = RUNS / "_sentinel" / "trace.jsonl"
-        sentinel = _recent_sentinel(path, _revision(path))
-    except FileNotFoundError:
-        sentinel = []
+    activity = []
+    for name in ("_sentinel", "_github"):
+        try:
+            path = RUNS / name / "trace.jsonl"
+            activity.extend(_recent_activity(path, _revision(path)))
+        except FileNotFoundError:
+            pass
+    sentinel = sorted(activity, key=lambda row: row.get("t", ""))[-12:]
     w = _watcher()
     return {"killed": killed(), "stop_reason": stop_reason() if killed() else None, "epoch": epoch(),
-            "paused": bool(w.get("paused")), "publishing": github.publishing(), "allowed_repos": _allowed_repos(),
+            "paused": bool(w.get("paused")), "publishing": github.publishing(),
+            "approval_required": github.requires_approval(), "allowed_repos": _allowed_repos(),
             "watcher": w, "runs": _runs(), "pending": _pending(), "sentinel": sentinel, "now": time.time()}
 
 
@@ -144,19 +176,16 @@ def run_detail(run_id: str) -> dict:
     # .json files are the machine-readable twins of the .md ones (for the GitHub adapter); people read the .md
     files = {f.name: f.read_text(encoding="utf-8", errors="replace")[:100_000]
              for f in sorted(box.glob("*")) if f.is_file() and f.suffix != ".json"} if box.exists() else {}
-    gh_actions = []
     gh_json = box / "github.json"
-    if gh_json.is_file():
-        try:
-            loaded = json.loads(gh_json.read_text(encoding="utf-8"))
-            if isinstance(loaded, list):
-                gh_actions = loaded
-        except (OSError, ValueError):
-            gh_actions = []
+    try:
+        gh_actions = _publication(gh_json, _revision(gh_json))
+    except FileNotFoundError:
+        gh_actions = []
     path = RUNS / run_id / "trace.jsonl"
     chain = verify_chain(path, run_id) if path.exists() else None
     return {"summary": summarize(run_id, recs), "records": recs, "outbox": files,
-            "github_actions": gh_actions, "publishing": github.publishing(), "chain": chain,
+            "github_actions": gh_actions, "delivery": delivery_state(gh_actions),
+            "publishing": github.publishing(), "chain": chain,
             "review_overview": review_overview(box, recs)}
 
 
@@ -196,7 +225,10 @@ def approve_publish(run_id: str) -> dict:
     staged = json.loads(gh_json.read_text(encoding="utf-8"))
     if not isinstance(staged, list) or not all(isinstance(a, dict) for a in staged):
         raise ValueError("invalid staged GitHub actions")
-    if any(a.get("delivery") in {"sending", "unknown"} for a in staged):
+    delivery = delivery_state(staged)
+    if delivery == "sending":
+        raise ValueError("A GitHub write is in progress or was interrupted. Check GitHub before retrying.")
+    if delivery == "unknown":
         raise ValueError("A previous GitHub write may have succeeded. Check its remote result before trying again.")
     if not any(a.get("status") == "dry-run" for a in staged):
         raise ValueError("no pending dry-run GitHub actions for this run")
@@ -220,7 +252,8 @@ def approve_publish(run_id: str) -> dict:
         acts = github.publish(event, res, live=True, run_epoch=run_epoch)
     except Cancelled as e:
         raise PermissionError(str(e))
-    return {"ok": True, "actions": acts}
+    delivery = delivery_state(acts)
+    return {"ok": delivery == "published", "delivery": delivery, "actions": acts}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -294,6 +327,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send({"error": "send JSON"}, code=415)
             try:
                 body = self._read_json()
+                if not isinstance(body, dict):
+                    raise ValueError("send a JSON object")
                 if self.path == "/api/issue":
                     return self._send(hand_over_issue(body))
                 return self._send(approve_publish(str(body.get("run_id", ""))))

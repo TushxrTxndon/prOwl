@@ -147,6 +147,7 @@ def main() -> None:
     w.add_argument("--pr-only", action="store_true", help="review pull requests and skip CI and issue processing")
     w.add_argument("--publish", action="store_true",
                    help="post results to GitHub (reviews, draft PRs, comments); without it GitHub mode is a dry run")
+    w.add_argument("--approve", action="store_true", help="stage GitHub writes for approval in the monitor")
     w.add_argument("--port", type=int, default=8765, help="monitor port, 0 to disable")
     r = sub.add_parser("run", help="handle one event file now")
     r.add_argument("event")
@@ -194,6 +195,10 @@ def main() -> None:
         watch([DEMO_REPO], 8765)
     elif a.cmd == "watch":
         from .daemon import watch
+        if a.approve:
+            if not a.publish or not a.port:
+                raise SystemExit("--approve requires --publish and an active monitor port")
+            os.environ["PROWL_GITHUB_HITL"] = "1"
         if a.publish:
             if not a.github:
                 raise SystemExit("--publish only applies to --github repos")
