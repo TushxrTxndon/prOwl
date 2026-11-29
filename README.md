@@ -22,7 +22,7 @@ That same run caught a bug in prOwl: local repo watch and GitHub Actions both pi
 
 ## For judges
 
-After installing the dependencies, the offline demo runs with no key or account. See [docs/review-design.md](docs/review-design.md), [docs/near-miss.md](docs/near-miss.md), [docs/kill-receipt.json](docs/kill-receipt.json), and the [recorded walkthrough](https://tushxrtxndon.github.io/prOwl/site/).
+After installing the dependencies, the offline demo runs with no key or account. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how one event flows through the code, and [docs/review-design.md](docs/review-design.md), [docs/near-miss.md](docs/near-miss.md), [docs/kill-receipt.json](docs/kill-receipt.json), and the [recorded walkthrough](https://tushxrtxndon.github.io/prOwl/site/).
 
 ### Reproduce the submission checks
 
