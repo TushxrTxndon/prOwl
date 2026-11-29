@@ -233,7 +233,10 @@ def watch(repos: list[str], port: int | None, poll_s: float = 5.0, github_slugs:
     hb_path = HOME / "runs" / "watcher.json"
 
     def write_hb(paused: bool | None = None) -> None:
-        _atomic_write(hb_path, json.dumps({"t": time.time(), "repos": repos, "paused": killed() if paused is None else paused}))
+        try:
+            _atomic_write(hb_path, json.dumps({"t": time.time(), "repos": repos, "paused": killed() if paused is None else paused}))
+        except OSError:  # best effort: a reader or a virus scan holding the file must never stop the watcher; the next beat retries
+            pass
 
     def beat():  # lets the monitor show whether the watcher is on duty, even during a long run
         while not stop_hb.is_set():

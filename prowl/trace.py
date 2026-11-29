@@ -69,14 +69,15 @@ def _atomic_write(path: Path, text: str) -> None:
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     tmp.write_text(text, encoding="utf-8", newline="\n")
     try:
-        for i in range(5):
+        # Windows refuses to replace a file another process has open (a reader, a virus scan): back off for up to ~1 s
+        for i in range(10):
             try:
                 os.replace(tmp, path)
                 return
             except PermissionError:
-                if i == 4:
+                if i == 9:
                     raise
-                time.sleep(0.002)
+                time.sleep(min(0.002 * 2 ** i, 0.25))
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

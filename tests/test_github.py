@@ -582,6 +582,45 @@ def test_sentinel_uses_pr_base_ref_and_survives_git_errors(tmp_path, monkeypatch
     assert s.poll() == []
 
 
+def test_heartbeat_write_failure_never_stops_the_watcher(tmp_path, monkeypatch):
+    # Windows: a reader or a virus scan holding watcher.json makes the replace fail. That used to escape from the
+    # pause path in the main loop and end the unattended watcher.
+    import threading
+    import time
+    from prowl import dashboard
+
+    real_write = daemon._atomic_write
+
+    def locked(path, text):
+        if path.name == "watcher.json":
+            raise PermissionError(13, "Access is denied")
+        real_write(path, text)
+
+    monkeypatch.setattr(daemon, "_atomic_write", locked)
+    monkeypatch.setattr(daemon, "INBOX", tmp_path / "inbox")
+    monkeypatch.setattr(daemon, "IN_PROGRESS", tmp_path / "inbox" / "in_progress")
+    monkeypatch.setattr(dashboard, "serve", lambda port: None)
+    resumed = threading.Event()
+
+    def poll(self):
+        if resumed.is_set():
+            raise KeyboardInterrupt  # ends watch() once it has been through pause and resume
+        return []
+
+    monkeypatch.setattr(daemon, "Sentinel", lambda repos, **kw: type("S", (), {"poll": poll})())
+
+    def pause_then_resume():
+        time.sleep(0.2)
+        trace.kill("pause test")
+        time.sleep(0.3)
+        trace.clear_kill()
+        resumed.set()
+
+    threading.Thread(target=pause_then_resume, daemon=True).start()
+    daemon.watch(["r"], port=8765, poll_s=0.05)
+    assert resumed.is_set()
+
+
 def test_watch_nonfatal_pause_and_resume(tmp_path, monkeypatch):
     import threading
     import time
