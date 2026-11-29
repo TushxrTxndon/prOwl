@@ -1,0 +1,43 @@
+{
+ "kind": "review",
+ "title": "Review: Update shop workflow \u2014 checkout no longer prevents overselling",
+ "body": "What changed: checkout.py stops importing stock.decrement and computes `available - ordered` inline (new checkout.py:4). This was the only changed file.\n\nRegression: stock.decrement (stock.py:3) raises ValueError when `ordered > available`. The inline replacement keeps only the `ordered <= 0` check (checkout.py:2). So submit_order now accepts orders larger than the stock on hand and returns a negative count. For example, submit_order(available=2, ordered=5) used to raise ValueError and now returns -3. That is overselling into negative inventory.\n\nEvidence:\n- read_diff checkout.py, hunk @@ -1,7 +1,4 @@: `-    return decrement(available, ordered)` was replaced by `+    return available - ordered`.\n- stock.py:2-4 documents and enforces \"without allowing negative inventory\".\n- who_uses submit_order: the only caller is tests/test_shop.py:L10 (test_checkout_with_stock).\n- compare_tests: PR head passed (2 tests) and merge base passed (2 tests), with no new failure IDs. The suite has no test for an order larger than stock, which is why this regression is not caught.\n\nCoverage: I read the single changed file in full (read_diff checkout.py). There are no repository guidelines at the merge base. No other paths changed.\n\nNext steps: restore the call to stock.decrement, or re-add the `ordered > available` guard. Also add a test asserting that submit_order(2, 5) raises ValueError.",
+ "verdict": "request_changes",
+ "findings": [
+  {
+   "path": "checkout.py",
+   "line": 4,
+   "severity": "high",
+   "body": "Removing stock.decrement drops the `ordered > available` guard (stock.py:3). Orders larger than the available stock are now accepted and return negative inventory: submit_order(2, 5) returns -3 instead of raising ValueError. No existing test covers this case.",
+   "suggestion": "    return decrement(available, ordered)",
+   "anchored": true,
+   "source_line": "    return available - ordered"
+  }
+ ],
+ "fixup_branch": null,
+ "evidence": {
+  "files_changed": 1,
+  "patches_opened": 1,
+  "coverage": [
+   {
+    "path": "checkout.py",
+    "status": "full"
+   }
+  ],
+  "tests": {
+   "head": [
+    0,
+    2
+   ],
+   "base": [
+    0,
+    2
+   ]
+  },
+  "failure_counts": {
+   "head": 0,
+   "base": 0
+  },
+  "new_failures": 0
+ }
+}

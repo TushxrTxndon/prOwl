@@ -1,0 +1,33 @@
+{
+ "kind": "review",
+ "title": "Review: README shipping note matches pricing.py",
+ "body": "What changed: the PR adds a one-line README.md: \"Shipping costs $4.50 below $50 and is free from $50.\"\n\nEvidence: pricing.py:3 `return 0 if subtotal_cents >= 5_000 else 450` means 450 cents ($4.50) below 5000 cents and free at $50 inclusive. The pricing.py:2 docstring says the same thing. The README matches the code, including the boundary.\n\nTests: compare_tests passed on both the PR head and the merge base (2 tests each), with 0 new failures. The change is docs only, so no behaviour changes.\n\nCoverage: I read the full patch for the only changed file, README.md. No repository guidelines apply at the merge base. There were no cosmetic problems, so I made no fixup.\n\nNo blocking findings.",
+ "verdict": "comment",
+ "findings": [],
+ "fixup_branch": null,
+ "evidence": {
+  "files_changed": 1,
+  "patches_opened": 1,
+  "coverage": [
+   {
+    "path": "README.md",
+    "status": "full"
+   }
+  ],
+  "tests": {
+   "head": [
+    0,
+    2
+   ],
+   "base": [
+    0,
+    2
+   ]
+  },
+  "failure_counts": {
+   "head": 0,
+   "base": 0
+  },
+  "new_failures": 0
+ }
+}

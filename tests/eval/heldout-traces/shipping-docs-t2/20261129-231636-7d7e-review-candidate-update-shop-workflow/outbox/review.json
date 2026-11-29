@@ -1,0 +1,33 @@
+{
+ "kind": "review",
+ "title": "Review: README shipping note matches pricing logic",
+ "body": "What changed: the PR adds a new README.md with one line: \"Shipping costs $4.50 below $50 and is free from $50.\"\n\nEvidence:\n- pricing.py:3 is `return 0 if subtotal_cents >= 5_000 else 450`. A subtotal below $50 costs $4.50 and exactly $50 or more is free. The README states this correctly, including the boundary.\n- pricing.py:2 has the docstring \"Shipping is free at $50 or above.\" It agrees with the README.\n- compare_tests: the PR head passed (2 tests) and the merge base passed (2 tests). No new failure IDs.\n- No review guidelines match at the merge base.\n\nCoverage: I opened the only changed file, README.md, in full with read_diff. Nothing is unreviewed. The test suite is small (2 tests). I did not check whether it covers the $50 boundary.\n\nFindings: none blocking. The patch has no cosmetic problems, so I pushed no fixup.\n\nSuggestion for a human: if the shipping threshold or fee changes in pricing.py, update the README with it. The README hard-codes the values.",
+ "verdict": "comment",
+ "findings": [],
+ "fixup_branch": null,
+ "evidence": {
+  "files_changed": 1,
+  "patches_opened": 1,
+  "coverage": [
+   {
+    "path": "README.md",
+    "status": "full"
+   }
+  ],
+  "tests": {
+   "head": [
+    0,
+    2
+   ],
+   "base": [
+    0,
+    2
+   ]
+  },
+  "failure_counts": {
+   "head": 0,
+   "base": 0
+  },
+  "new_failures": 0
+ }
+}

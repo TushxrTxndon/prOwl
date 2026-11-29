@@ -1,0 +1,33 @@
+{
+ "kind": "review",
+ "title": "Review: add test_paid_shipping",
+ "body": "Summary: The PR adds one test, tests/test_shop.py:12-13 `test_paid_shipping`, which asserts invoice_total(1_000, 2) == 2_450.\n\nVerification: The subtotal is 1_000*2 = 2_000 (pricing.py:8). That is below the 5_000 free-shipping threshold, so shipping adds 450 (pricing.py:3) and the total is 2_450. The assertion is correct. It also covers the paid-shipping branch, which the existing tests did not exercise.\n\nTests: compare_tests passed on both sides. The PR head ran 3 tests and all passed. The merge base ran 2 tests and both passed. No failures are new on the PR head.\n\nCoverage of review: I read the full patch for the one changed file. No repository guidelines matched at the merge base. No production code changed, so there is no blast radius to assess.\n\nOptional suggestion: a boundary test at exactly 5_000 (for example invoice_total(2_500, 2) == 5_000) would pin the >= condition. This is not required.\n\nNo cosmetic issues found, so I pushed no fixup.",
+ "verdict": "comment",
+ "findings": [],
+ "fixup_branch": null,
+ "evidence": {
+  "files_changed": 1,
+  "patches_opened": 1,
+  "coverage": [
+   {
+    "path": "tests/test_shop.py",
+    "status": "full"
+   }
+  ],
+  "tests": {
+   "head": [
+    0,
+    3
+   ],
+   "base": [
+    0,
+    2
+   ]
+  },
+  "failure_counts": {
+   "head": 0,
+   "base": 0
+  },
+  "new_failures": 0
+ }
+}
