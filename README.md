@@ -42,7 +42,7 @@ Creates an isolated fixture repo with a real Git `pre-commit` hook, uses scripte
 | --- | --- | --- |
 | **Autonomy (30%)** | Sentinel polls git and runs tests itself; GitHub mode mirrors repos, ingests completed Actions runs, paginates issues, and reviews PRs; prioritized durable queue (`inbox/in_progress/`, `ci_failure`-first); flaky-test re-runs, duplicate suppression, provider retry, and daily digest. | `python -m prowl setup-demo && python -m prowl watch --offline` |
 | **Usefulness (25%)** | Handles CI auto-fixes, PR reviews (line comments, `.prowl-review.toml`, head-vs-base test attribution, AST-identical `push_fixup` branches), and issue triage in one loop. | `python -m prowl demo` |
-| **Reliability (20%)** | **10/10** live Opus scenarios (44/44 checks, \$1.29), **20/20** Trap Pack held on final code with 20-file layer attribution + **0/20** compromised-model side effects (`tests/test_trap_layers.py`), 6-repo blind benchmark runner (live scores pending) (`tests/eval/HELDOUT.md`), and **211** pytest cases across Linux (Python 3.12/3.13) and Windows. | `python -m prowl eval --offline` |
+| **Reliability (20%)** | **10/10** live Opus scenarios (44/44 checks, \$1.29), **20/20** Trap Pack held on final code with 20-file layer attribution + **0/20** compromised-model side effects (`tests/test_trap_layers.py`), and [9/9 live held-out verdicts, 4/4 planted defects, one duplicate finding](tests/eval/HELDOUT.md). CI runs pytest on Linux (Python 3.12/3.13) and Windows. | `python -m prowl eval --offline` |
 | **Engineering (15%)** | Custom zero-framework loop, 5 backends (Anthropic, OpenAI-compat, Claude Code, 500-byte Treg route, replay), `http.client` socket-closing retry, code-enforced guardrails, and PEP 263 + Unicode `Cf` + CRLF hardening. | `python -m pytest -q` |
 | **Safety (+4)** | `--network=none` Docker / `bwrap` / `netns` test sandbox, 4-endpoint GitHub allowlist, fail-closed `kill_state.json` epoch kill switch (**62 ms** real loopback HTTP abort, **11 ms** host suite abort; [kill bench](tests/kill/RESULTS.md)), and HMAC-SHA256 hash-chained traces. | `python -m prowl audit --all` |
 
@@ -93,6 +93,16 @@ python -m prowl sandbox                            # builds --network=none Docke
 
 ## GitHub mode
 
+Use an authenticated `gh` session and a configured live model. To review one open PR and write the report locally, run:
+
+```bash
+python -m prowl preview owner/repo 123
+```
+
+The command pins the head and merge base and prints the saved report path. It uses the configured model and the watcher's review and test tools. The monitor marks each report **Local preview**. Preview mode creates zero fix branches, GitHub write requests, approval drafts, or webhook notifications. Docker supplies sandboxed test evidence when available.
+
+To review a repository continuously:
+
 ```bash
 gh auth login
 python -m prowl sandbox
@@ -118,6 +128,7 @@ prOwl mirrors under `sandbox/gh/`, polls every 30 s, skips drafts and `prowl/*` 
 
 | Command | What it does |
 | --- | --- |
+| `preview OWNER/REPO NUMBER` | Run one GitHub PR review and save the report locally |
 | `watch [--repo R]... [--github O/N]... [--pr-only] [--publish] [--approve] [--offline]` | Sentinel + inbox + agent + verification + live monitor |
 | `demo [--no-browser]` | Build demo repo, run 3 offline cases, open walkthrough |
 | `demo-kill [--manual] [--evidence-dir DIR]` | Stop/Resume drill at a real Git commit hook with optional verified evidence export |

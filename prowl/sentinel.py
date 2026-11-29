@@ -28,6 +28,21 @@ def is_ancestor(repo: Path, a: str, b: str) -> bool:
     return subprocess.run([*GIT, "-C", str(repo), "merge-base", "--is-ancestor", a, b], capture_output=True).returncode == 0
 
 
+def branch_event(rel: str, branch: str, target: str, head: str, merge_base: str) -> dict:
+    repo = ROOT / rel
+    commits = review.redact_credentials(git(repo, "log", "-n", "20", "--format=%h %s%n%b", f"{merge_base}..{head}"))
+    changes = review.changes(repo, merge_base, head)
+    paths = [c.path for c in changes if not c.omission and c.added + c.deleted <= 2000][:30]
+    preview = review.redact_credentials(review.patch(repo, merge_base, head, paths))[:15000]
+    first = commits.splitlines()[0].partition(" ")[2] if commits else branch
+    return {
+        "type": "pull_request", "repo": rel, "ref": head, "base": merge_base, "source": f"branch:{branch}",
+        "title": f"Review {branch}: {first[:62]}",
+        "body": f"Branch {branch} -> {target}\nChanged files: {len(changes)}. Use review_changes for all paths.\n"
+                f"\nCommits:\n{commits[:4000]}\n\nDiff preview:\n```diff\n{preview}\n```",
+    }
+
+
 def test_at(repo: Path, ref: str, *, require_docker: bool = False,
             trusted_ref: str | None = None, run_epoch: int | None = None) -> tuple[int | None, str]:
     dst = RUNS / "_checks" / f"check-{uuid.uuid4().hex[:8]}"
@@ -222,19 +237,10 @@ class Sentinel:
             if previous in (revision, sha) or merge_base == sha:
                 st["branches"][name] = revision   # migrate older state without repeating the last review
                 continue
-            commits = review.redact_credentials(git(repo, "log", "-n", "20", "--format=%h %s%n%b", f"{merge_base}..{sha}"))
-            changes = review.changes(repo, merge_base, sha)
-            preview_paths = [c.path for c in changes if not c.omission and c.added + c.deleted <= 2000][:30]
-            preview = review.redact_credentials(review.patch(repo, merge_base, sha, preview_paths))[:15000]
             st["branches"][name] = revision
-            first = commits.splitlines()[0] if commits else name
-            first = first.split(" ", 1)[1] if " " in first else first  # drop the short hash
-            self.trace.log("branch_detected", repo=rel, branch=name, commit=first[:80])
-            event = github.annotate(rel, name, {
-                "type": "pull_request", "repo": rel, "ref": sha, "base": merge_base, "source": f"branch:{name}",
-                "title": f"Review {name}: {first[:62]}",
-                "body": f"Branch {name} -> {diff_base}\nChanged files: {len(changes)}. Use review_changes for all paths.\n"
-                        f"\nCommits:\n{commits[:4000]}\n\nDiff preview:\n```diff\n{preview}\n```"})
+            event = branch_event(rel, name, diff_base, sha, merge_base)
+            self.trace.log("branch_detected", repo=rel, branch=name, commit=event["title"].removeprefix(f"Review {name}: "))
+            event = github.annotate(rel, name, event)
             if event.get("github", {}).get("pr"):
                 event["github"]["base_tip"] = base_tip
             events.append(event)

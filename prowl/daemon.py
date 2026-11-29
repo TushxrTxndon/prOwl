@@ -121,11 +121,14 @@ def _notify_webhook(event: dict, res: dict) -> None:
         Trace(res["run_id"]).log("webhook_error", error=f"{type(e).__name__}: {e}"[:300])
 
 
-def handle(event: dict, backend=None, retry: bool = True, save_publication=None) -> dict:
+def handle(event: dict, backend=None, retry: bool = True, save_publication=None, *, run_epoch: int | None = None) -> dict:
     """Run one event end to end. Returns the run result plus what was recorded about it."""
-    run_epoch = epoch()
-    res = agent.run(event, backend)
-    run_epoch = res.get("run_epoch", run_epoch)
+    if run_epoch is None:
+        current = epoch()
+        res = agent.run(event, backend)
+        run_epoch = res.get("run_epoch", current)
+    else:
+        res = agent.run(event, backend, run_epoch=run_epoch)
     entry = {"title": event.get("title"), "type": event["type"], "signature": event.get("signature"),
              "run_id": res["run_id"], "outcome": res["outcome"], "cost": res["cost_usd"]}
     if res.get("branch"):
@@ -152,6 +155,8 @@ def handle(event: dict, backend=None, retry: bool = True, save_publication=None)
                     OUTBOX / res["run_id"] / "verification_failed.md",
                     f"# Fix branch {res['branch']} failed independent verification\n\nDo not merge.\n\n```\n{clean_tail}\n```\n",
                 )
+    if event.get("preview"):
+        return {**res, **entry}
     if res["outcome"] == "backend_error" and res.get("retryable") and retry:
         if res.get("fatal_backend"):  # our setup is broken (key, balance): the event keeps all its attempts
             requeue(event, delay_s=0, count=False)

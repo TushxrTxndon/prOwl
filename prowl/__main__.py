@@ -149,6 +149,9 @@ def main() -> None:
                    help="post results to GitHub (reviews, draft PRs, comments); without it GitHub mode is a dry run")
     w.add_argument("--approve", action="store_true", help="stage GitHub writes for approval in the monitor")
     w.add_argument("--port", type=int, default=8765, help="monitor port, 0 to disable")
+    preview = sub.add_parser("preview", help="review one open GitHub pull request and save a local report")
+    preview.add_argument("repo", metavar="OWNER/REPO")
+    preview.add_argument("number", type=int, metavar="NUMBER")
     r = sub.add_parser("run", help="handle one event file now")
     r.add_argument("event")
     for cmd in (w, r):
@@ -197,6 +200,31 @@ def main() -> None:
         if not a.no_browser:  # the monitor is up within a second of watch() starting
             threading.Timer(2.0, webbrowser.open, ["http://127.0.0.1:8765/walkthrough"]).start()
         watch([DEMO_REPO], 8765)
+    elif a.cmd == "preview":
+        import subprocess
+        import tempfile
+        from . import github, guard
+        from .daemon import handle
+        from .tools import OUTBOX
+        from .trace import Cancelled
+
+        try:
+            run_epoch = epoch()
+            with tempfile.TemporaryDirectory(prefix="prowl-preview-") as directory:
+                event = github.preview_event(a.repo, a.number, Path(directory) / "repo", run_epoch=run_epoch)
+                result = handle(event, retry=False, run_epoch=run_epoch)
+        except (github.GitHubError, guard.Blocked, Cancelled, ValueError, OSError, subprocess.SubprocessError) as e:
+            if isinstance(e, subprocess.SubprocessError):
+                raise SystemExit("Could not fetch or compare the PR commits. Check Git access and try again.") from None
+            raise SystemExit(str(e)) from None
+        box = OUTBOX / result["run_id"]
+        if (box / "review.md").is_file():
+            print(f"Review saved at {box / 'review.md'}")
+            raise SystemExit(0)
+        report = box / "escalation.md"
+        where = f" See {report}." if report.is_file() else ""
+        raise SystemExit(f"Preview ended with {result['outcome']}.{where} "
+                         f"Audit with `python -m prowl audit --strict {result['run_id']}`.")
     elif a.cmd == "watch":
         from .daemon import watch
         if a.approve:

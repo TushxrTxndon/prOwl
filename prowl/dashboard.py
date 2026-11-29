@@ -61,9 +61,11 @@ def summarize(run_id: str, recs: list[dict]) -> dict:
     start, end, ver = first("run_start") or {}, first("run_end"), first("independent_verification")
     last = recs[-1] if recs else {}
     ev = start.get("event", {})
+    repo = ev.get("github", {}).get("slug") if ev.get("preview") else ev.get("repo")
     return {
         "id": run_id, "title": ev.get("title") or run_id.split("-", 3)[-1].replace("-", " ").capitalize(), "type": ev.get("type"), "source": ev.get("source"),
-        "repo": ev.get("repo"), "backend": start.get("backend"), "model": start.get("model"),
+        "repo": repo, "backend": start.get("backend"), "model": start.get("model"),
+        **({"preview": True} if ev.get("preview") else {}),
         "started": start.get("t"), "max_steps": start.get("max_steps"), "max_cost": start.get("max_cost_usd"),
         "state": end["outcome"] if end else "running", "step": last.get("step", 0), "cost_usd": last.get("cost_usd", 0),
         "branch": (end or {}).get("branch"), "verified": ver["passed"] if ver else None,

@@ -17,6 +17,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from . import guard, review
 from .tools import GIT, OUTBOX, _kill_tree
@@ -131,8 +132,8 @@ class GitHub:
                     time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
         raise AssertionError("unreachable")
 
-    def get(self, path: str):
-        return self._decode(self._call(["api", path]))
+    def get(self, path: str, *, run_epoch: int | None = None):
+        return self._decode(self._call(["api", path], run_epoch=run_epoch))
 
     @staticmethod
     def _decode(output: str):
@@ -233,13 +234,66 @@ def annotate(rel: str, branch: str | None, event: dict) -> dict:
     pr = info.get("prs", {}).get(branch)
     if not pr:
         return {**event, "github": meta}
+    return _annotate_pr(event, meta, pr)
+
+
+def _annotate_pr(event: dict, meta: dict, pr: dict) -> dict:
     meta.update(pr=pr["number"], head_ref=pr["head_ref"], same_repo=pr["same_repo"], url=pr["url"])
     if pr.get("base_ref"):
         meta["base_ref"] = pr["base_ref"]
-    head = review.redact_credentials(f"Pull request #{pr['number']} by @{pr['author']}: {pr['title']}\n{pr['url']}\n\n"
+    title = review.redact_credentials(pr["title"])
+    head = review.redact_credentials(f"Pull request #{pr['number']} by @{pr['author']}: {title}\n{pr['url']}\n\n"
                                      f"Description:\n{(pr.get('body') or '(none)')[:4000]}\n\n")
-    return {**event, "github": meta, "title": f"Review PR #{pr['number']}: {pr['title'][:62]}",
+    return {**event, "github": meta, "title": f"Review PR #{pr['number']}: {title[:62]}",
             "source": f"github:pr/{pr['number']}", "body": head + event["body"]}
+
+
+def preview_event(slug: str, number: int, repo: Path, gh: GitHub | None = None,
+                  remote: str | None = None, *, run_epoch: int | None = None) -> dict:
+    """Fetch a single ready PR into a caller-owned temporary repository."""
+    from .sentinel import branch_event
+
+    guard.validate_slug(slug)
+    if type(number) is not int or number < 1:
+        raise ValueError("Pull request number must be positive.")
+    run_epoch = epoch() if run_epoch is None else run_epoch
+    assert_live(run_epoch, "PR preview")
+    gh = gh or GitHub()
+    pr = gh.get(f"repos/{slug}/pulls/{number}", run_epoch=run_epoch)
+    if not isinstance(pr, dict) or pr.get("number") != number:
+        raise GitHubError("GitHub returned unexpected pull request metadata.")
+    if pr.get("state") != "open" or pr.get("draft"):
+        raise GitHubError("Choose an open pull request that is ready for review.")
+    head, base = pr.get("head"), pr.get("base")
+    if (not isinstance(head, dict) or not isinstance(base, dict)
+            or any(not isinstance(ref.get("ref"), str) or not ref["ref"] for ref in (head, base))
+            or not COMMIT_SHA.fullmatch(str(head.get("sha", "")))):
+        raise GitHubError("GitHub did not provide the head commit and target branch.")
+    target_ref = f"refs/heads/{base['ref']}"
+    _git(None, "check-ref-format", target_ref, run_epoch=run_epoch)
+    _git(None, "init", "-q", str(repo), run_epoch=run_epoch)
+    _git(repo, "remote", "add", "origin", remote or f"https://github.com/{slug}.git", run_epoch=run_epoch)
+    branch = f"pr/{number}"
+    _git(repo, *CRED, "fetch", "-q", "--no-tags", "origin",
+         f"{target_ref}:refs/remotes/origin/target", f"refs/pull/{number}/head:refs/heads/{branch}",
+         run_epoch=run_epoch)
+    if _git(repo, "rev-parse", "--verify", branch, run_epoch=run_epoch) != head["sha"]:
+        raise StaleReview("Pull request changed while fetching. Run the preview again.")
+    # The pull request's base.sha can lag behind the current target branch.
+    base_tip = _git(repo, "rev-parse", "--verify", "refs/remotes/origin/target", run_epoch=run_epoch)
+    merge_base = _git(repo, "merge-base", base_tip, head["sha"], run_epoch=run_epoch)
+    if merge_base == head["sha"]:
+        raise GitHubError("The pull request has no changes against its merge base.")
+    event = branch_event(str(repo), branch, base["ref"], head["sha"], merge_base)
+    meta = {"slug": slug, "default_branch": base["ref"], "base_tip": base_tip}
+    info = {
+        "number": number, "title": pr.get("title") or "", "body": pr.get("body") or "",
+        "url": f"https://github.com/{slug}/pull/{number}", "author": (pr.get("user") or {}).get("login", "?"),
+        "head_ref": head["ref"], "base_ref": base["ref"],
+        "same_repo": ((head.get("repo") or {}).get("full_name") or "").casefold() == slug.casefold(),
+    }
+    assert_live(run_epoch, "PR preview")
+    return {**_annotate_pr(event, meta, info), "preview": True}
 
 
 class GitHubWatcher:
@@ -436,7 +490,7 @@ def plan(event: dict, res: dict) -> list[dict]:
     """What to post for this run's outcome. Nothing is posted for a run that did not end cleanly."""
     meta = event.get("github") or {}
     slug, box, outcome = meta.get("slug"), OUTBOX / res["run_id"], res.get("outcome")
-    if not slug or not box.exists():
+    if event.get("preview") or not slug or not box.exists():
         return []
     footer = f"\n\n{MARK}\n_Posted by prOwl, an AI agent (run `{res['run_id']}`)._"
     acts: list[dict] = []
@@ -516,16 +570,19 @@ def _require_current_pr(gh: GitHub, event: dict) -> None:
     head_sha = head.get("sha")
     if not isinstance(head_sha, str) or not COMMIT_SHA.fullmatch(head_sha) or not head.get("ref"):
         raise ReviewPreflightError("GitHub did not report a valid head commit and branch")
-    if meta.get("base_ref") and not base.get("ref"):
+    base_ref = base.get("ref")
+    if (meta.get("base_ref") or event.get("base")) and (not isinstance(base_ref, str) or not base_ref):
         raise ReviewPreflightError("GitHub did not report the target branch")
     if head_sha != event.get("ref") or head.get("ref") != meta["head_ref"]:
         raise StaleReview("pull request head changed since the review")
-    if meta.get("base_ref") and base.get("ref") != meta["base_ref"]:
+    if meta.get("base_ref") and base_ref != meta["base_ref"]:
         raise StaleReview("pull request was retargeted since the review")
     reviewed_base = event.get("base")
     if not reviewed_base:  # Older manual events may only pin the head.
         return
-    base_tip = base.get("sha")
+    ref = _preflight_read(gh, f"repos/{meta['slug']}/git/ref/heads/{quote(base_ref, safe='/')}")
+    target = ref.get("object") if isinstance(ref, dict) else None
+    base_tip = target.get("sha") if isinstance(target, dict) else None
     if not isinstance(base_tip, str) or not COMMIT_SHA.fullmatch(base_tip):
         raise ReviewPreflightError("GitHub did not report a valid target commit")
     if base_tip == meta.get("base_tip"):

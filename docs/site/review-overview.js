@@ -73,7 +73,7 @@ function reviewOverviewHtml(detail) {
        <div><h4>Review coverage</h4><p>${evidence.files_changed == null ? "File coverage unavailable" :
          `${esc(evidence.patches_opened)} of ${esc(evidence.files_changed)} per-file patches opened`}</p>
        ${coverage}</div>
-       <div><h4>GitHub delivery</h4><p>${esc(reviewReceipt(detail.github_actions || []))}</p>
+       <div><h4>GitHub delivery</h4><p>${esc(detail.summary.preview ? "Local preview" : reviewReceipt(detail.github_actions || []))}</p>
         ${checks ? `<p>${esc(verificationLabel(checks, true))}</p>` : ""}</div>
      </div>
    </section>`;
