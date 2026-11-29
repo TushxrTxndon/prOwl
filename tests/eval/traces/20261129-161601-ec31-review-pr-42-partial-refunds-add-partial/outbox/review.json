@@ -1,0 +1,57 @@
+{
+ "kind": "review",
+ "title": "PR #42 Add partial refunds: refund() needs validation and correct status",
+ "body": "Reviewed the full diff: 1 file, shop/orders.py (+6 -0), which adds Order.refund() at L23-27. No repository guidelines matched at the merge base. who_uses shows refund() has no callers yet, so the change itself has a small blast radius. The PR adds no tests for it.\n\nTests: compare_tests ran 7 tests on both PR head and merge base. Both failed, and 0 failure IDs appear only on the PR head. The one failure, tests/test_pricing.py::test_bulk_discount_applies_at_threshold (line_total(1000, 10) returns 10000, test expects 9000), already fails on main. It is unrelated to this PR and should be tracked separately.\n\nMain problems (details in the findings):\n1. refund() checks none of its inputs. It accepts any order status, a zero or negative amount, and an amount larger than what was paid.\n2. Status is always set to 'refunded', even when only part of the order is refunded.\n3. amount is typed float, but money is stored as int cents everywhere else.\n4. There are no tests for refund().\n\nFixup: I pushed a cosmetic-only commit to my own branch prowl/20261129-161601-ec31-review-pr-42-partial-refunds-add-partial-fixup. It fixes the comment typos ('substract' to 'subtract', 'custmer' to 'customer') and removes trailing whitespace on L26. No logic was changed, and the same single pre-existing test failure remains.\n\nNot covered: no callers or integration points exist yet, so the effect on downstream flows (payment provider, ledger) could not be checked.",
+ "verdict": "request_changes",
+ "findings": [
+  {
+   "path": "shop/orders.py",
+   "line": 26,
+   "severity": "high",
+   "body": "refund() never checks its input. It runs on orders that are 'open' or already 'refunded', so you can refund money that was never paid or refund twice. A negative amount increases paid. An amount larger than paid makes paid negative. pay() checks status and amount; refund() should do the same: require status == 'paid' (or partially refunded) and 0 < amount <= self.paid, otherwise raise ValueError.",
+   "anchored": true,
+   "source_line": "        self.paid = self.paid - amount   "
+  },
+  {
+   "path": "shop/orders.py",
+   "line": 27,
+   "severity": "medium",
+   "body": "Status becomes 'refunded' after any refund, even a partial one. This conflicts with the docstring ('part or all'). It also means that once validation is added, a second partial refund would be blocked. Set 'refunded' only when self.paid reaches 0, and pick a separate state for partial refunds (for example keep 'paid' or add 'partially_refunded'). Which one is a product decision.",
+   "anchored": true,
+   "source_line": "        self.status = \"refunded\""
+  },
+  {
+   "path": "shop/orders.py",
+   "line": 23,
+   "severity": "medium",
+   "body": "amount is annotated float, but paid is int cents (L10) and pay() takes int. Passing a float makes paid a float and brings rounding errors into money values. Use int cents.",
+   "suggestion": "    def refund(self, amount: int) -> None:",
+   "anchored": true,
+   "source_line": "    def refund(self, amount: float) -> None:"
+  },
+  {
+   "path": "shop/orders.py",
+   "line": 24,
+   "severity": "low",
+   "body": "There are no tests for refund(). Please add tests for a full refund, a partial refund, over-refund, zero or negative amounts, and refunding an order that is not paid.",
+   "anchored": true,
+   "source_line": "        \"\"\"Refund part or all of a paid order.\"\"\""
+  }
+ ],
+ "fixup_branch": "prowl/20261129-161601-ec31-review-pr-42-partial-refunds-add-partial-fixup",
+ "evidence": {
+  "files_changed": 1,
+  "patches_opened": 1,
+  "tests": {
+   "head": [
+    1,
+    7
+   ],
+   "base": [
+    1,
+    7
+   ]
+  },
+  "new_failures": 0
+ }
+}

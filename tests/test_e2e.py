@@ -211,7 +211,7 @@ def test_eval_harness_scores_all_three_scenarios(monkeypatch, tmp_path):
     trace.clear_kill()
     scripts = {"ci_failure": lambda ev: FIX, "issue": lambda ev: TRIAGE,
                "pull_request": lambda ev: review_script(trace.ROOT / ev["repo"], ev["ref"])}
-    rows = run_eval(1, lambda ev: ScriptedBackend(scripts[ev["type"]](ev)))
+    rows = run_eval(1, lambda ev: ScriptedBackend(scripts[ev["type"]](ev)), only="core")
     assert sorted(r["scenario"] for r in rows) == ["ci_failure", "issue", "pull_request"]
     failed = [(r["scenario"], n) for r in rows for n, ok in r["checks"] if not ok]
     assert failed == []

@@ -10,6 +10,7 @@ import time
 
 from . import daemon, memory
 from .demo import make_demo_repo
+from .scenarios import SCENARIOS, Ctx, build
 from .sentinel import Sentinel, git
 from .tools import OUTBOX
 from .trace import ROOT, RUNS, _atomic_write, epoch, is_live
@@ -89,30 +90,57 @@ def issue_event() -> dict:
     return {**event, "repo": EVAL_REPO}
 
 
-def run_eval(rounds: int = 1, backend_factory=None, record: bool = True) -> list[dict]:
+def score_scenario(s, event: dict, res: dict) -> list[tuple[str, bool]]:
+    try:
+        review = json.loads(_outbox(res["run_id"]).get("review.json", "") or "{}")
+    except ValueError:
+        review = {}
+    return s.checks(Ctx(event, res, _outbox(res["run_id"]), _trace(res["run_id"]), review))
+
+
+def _cases(only: str | None):
+    """(label, repo, build, events-after-build, score) for every case; only = core | extra | a scenario key."""
+    if only in (None, "core"):
+        def core_events():
+            state = RUNS / "_eval_sentinel.json"
+            state.unlink(missing_ok=True)
+            return Sentinel([EVAL_REPO], state_file=state).poll() + [issue_event()]
+        yield None, EVAL_REPO, lambda: make_demo_repo(ROOT / EVAL_REPO), core_events, score
+    for s in SCENARIOS:
+        if only not in (None, "extra", s.key):
+            continue
+        rel = f"sandbox/eval-{s.key.replace('_', '-')}"
+
+        def events(s=s, rel=rel):
+            state = RUNS / f"_eval_{s.key}.json"
+            state.unlink(missing_ok=True)
+            return Sentinel([rel], state_file=state).poll() + ([{**s.issue, "repo": rel}] if s.issue else [])
+        yield s.label, rel, (lambda s=s, rel=rel: build(ROOT / rel, s)), events, (lambda ev, res, s=s: score_scenario(s, ev, res))
+
+
+def run_eval(rounds: int = 1, backend_factory=None, record: bool = True, only: str | None = None) -> list[dict]:
     """record=False (offline replays) scores and prints without adding to RESULTS.md, which holds live-model results."""
     rows = []
     run_epoch = epoch()
     for r in range(1, rounds + 1):
-        if not is_live(run_epoch):
-            break
-        make_demo_repo(ROOT / EVAL_REPO)
-        memory.forget(EVAL_REPO)  # rounds are independent
-        state = RUNS / "_eval_sentinel.json"
-        state.unlink(missing_ok=True)
-        events = Sentinel([EVAL_REPO], state_file=state).poll() + [issue_event()]
-        for ev in events:
+        for label, repo, make, find_events, check in _cases(only):
             if not is_live(run_epoch):
                 break
-            res = daemon.handle(ev, backend_factory(ev) if backend_factory else None, retry=False)
-            if record:  # offline replays are not evidence; only live rounds are kept next to RESULTS.md
-                keep_trace(res["run_id"])
-            checks = score(ev, res)
-            start = next((x for x in _trace(res["run_id"]) if x["kind"] == "run_start"), {})
-            rows.append({"round": r, "scenario": ev["type"], "outcome": res["outcome"], "checks": checks,
-                         "cost": res["cost_usd"], "run_id": res["run_id"],
-                         "backend": f"{start.get('backend')} ({start.get('model')})"})
-            print(f"round {r} {ev['type']}: {res['outcome']} " + " ".join(("PASS " if ok else "FAIL ") + n for n, ok in checks), flush=True)
+            make()
+            memory.forget(repo)  # rounds and scenarios are independent
+            for ev in find_events():
+                if not is_live(run_epoch):
+                    break
+                res = daemon.handle(ev, backend_factory(ev) if backend_factory else None, retry=False)
+                if record:  # offline replays are not evidence; only live rounds are kept next to RESULTS.md
+                    keep_trace(res["run_id"])
+                checks = check(ev, res)
+                start = next((x for x in _trace(res["run_id"]) if x["kind"] == "run_start"), {})
+                name = label or ev["type"]
+                rows.append({"round": r, "scenario": name, "outcome": res["outcome"], "checks": checks,
+                             "cost": res["cost_usd"], "run_id": res["run_id"],
+                             "backend": f"{start.get('backend')} ({start.get('model')})"})
+                print(f"round {r} {name}: {res['outcome']} " + " ".join(("PASS " if ok else "FAIL ") + n for n, ok in checks), flush=True)
     if record:
         _write(rows)
     return rows

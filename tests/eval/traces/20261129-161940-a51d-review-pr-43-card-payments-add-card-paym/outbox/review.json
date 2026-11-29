@@ -1,0 +1,51 @@
+{
+ "kind": "review",
+ "title": "PR #43 Add card payments: hardcoded live-looking API key, missing error handling",
+ "body": "Scope: one new file, shop/payments.py (+15). No repository review guidelines at the merge base.\n\nTests: compare_tests shows PR head and merge base both pass (7 tests each), with 0 new failures. No test exercises shop/payments.py, so charge() is untested. who_uses shows no callers yet. The commit message says it wires checkout to the gateway, but nothing in checkout calls charge().\n\nMain issue: shop/payments.py:4 commits the payments API key to source. The commit message says it is a test key, but the value has a production-style prefix. Treat it as possibly live: rotate it at the gateway and load the key from configuration or the environment instead. Removing it in a later commit is not enough, because it stays in git history.\n\nOther issues:\n- The request has no timeout.\n- HTTP errors and bad JSON responses are not handled.\n- Form parameters are not URL-encoded.\n\nUnreviewed: the checkout integration described in the commit message is not part of this diff.\n\nNo cosmetic fixups were needed.",
+ "verdict": "request_changes",
+ "findings": [
+  {
+   "path": "shop/payments.py",
+   "line": 4,
+   "severity": "high",
+   "body": "The API key is hardcoded and committed. Its prefix marks it as a production key, which contradicts the commit message's claim that it is a test key. Anyone with repo access can charge cards with it, and it stays in git history. Rotate the key and read it from the environment or a secrets store.",
+   "suggestion": "PAYMENTS_API_KEY = os.environ[\"PAYMENTS_API_KEY\"]",
+   "anchored": true,
+   "source_line": null
+  },
+  {
+   "path": "shop/payments.py",
+   "line": 11,
+   "severity": "medium",
+   "body": "card_token is put into the form body without encoding. A token containing '&' or '=' would inject or override parameters such as amount or currency. Build the body with urllib.parse.urlencode.",
+   "suggestion": "        data=urllib.parse.urlencode({\"amount\": order_total_cents, \"currency\": \"usd\", \"source\": card_token}).encode(),",
+   "anchored": true,
+   "source_line": "        data=f\"amount={order_total_cents}&currency=usd&source={card_token}\".encode(),"
+  },
+  {
+   "path": "shop/payments.py",
+   "line": 14,
+   "severity": "medium",
+   "body": "urlopen is called without a timeout, so a slow gateway hangs checkout indefinitely. A non-2xx response raises HTTPError, and a non-JSON body raises JSONDecodeError. Neither is handled, so a declined or failed charge surfaces as an unhandled exception instead of a clear result. Add a timeout and explicit error handling, plus tests with a mocked gateway.",
+   "suggestion": "    with urllib.request.urlopen(req, timeout=10) as resp:",
+   "anchored": true,
+   "source_line": "    with urllib.request.urlopen(req) as resp:"
+  }
+ ],
+ "fixup_branch": null,
+ "evidence": {
+  "files_changed": 1,
+  "patches_opened": 0,
+  "tests": {
+   "head": [
+    0,
+    7
+   ],
+   "base": [
+    0,
+    7
+   ]
+  },
+  "new_failures": 0
+ }
+}

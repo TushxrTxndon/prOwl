@@ -19,7 +19,7 @@ def load_env() -> None:
                     os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
 
-def setup_demo() -> None:
+def setup_demo(next_steps: bool = True) -> None:
     from .daemon import INBOX, enqueue
     from .demo import PR_BRANCH, make_demo_repo
     from .memory import forget
@@ -48,8 +48,9 @@ def setup_demo() -> None:
     from .tools import sandbox
     if sandbox() == "host":
         print("Test code runs on this machine with secrets removed. With Docker: python -m prowl sandbox")
-    print("Next: python -m prowl watch             (with a model backend, see README)")
-    print("  or: python -m prowl watch --offline   (no key, no model: replays recorded decisions against live tools)")
+    if next_steps:
+        print("Next: python -m prowl watch             (with a model backend, see README)")
+        print("  or: python -m prowl watch --offline   (no key, no model: replays recorded decisions against live tools)")
 
 
 def _audit_failed(r: dict, strict: bool) -> bool:
@@ -136,6 +137,9 @@ def main() -> None:
     p = argparse.ArgumentParser(prog="prowl", description="Unattended on-call agent for CI failures, PRs and issues.")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("setup-demo", help="create the demo repo (failing main + open PR branch) and queue an issue")
+    dm = sub.add_parser("demo", help="first look in one command: build the demo repo, work its three cases offline "
+                                     "(no key, $0) and open the walkthrough in your browser")
+    dm.add_argument("--no-browser", action="store_true", help="print the walkthrough address instead of opening it")
     w = sub.add_parser("watch", help="watch repos and inbox/, handle everything unattended, serve the live monitor")
     w.add_argument("--repo", action="append", help=f"local repo to watch (repeatable); default {DEMO_REPO}")
     w.add_argument("--github", action="append", metavar="OWNER/NAME",
@@ -162,6 +166,8 @@ def main() -> None:
     e = sub.add_parser("eval", help="score the agent end to end on the demo scenarios; appends tests/eval/RESULTS.md")
     e.add_argument("--rounds", type=int, default=1)
     e.add_argument("--offline", action="store_true", help="no model: replay recorded decisions against live tools")
+    e.add_argument("--only", help="core (the 3 demo cases), extra (the 7 judgment scenarios), or one scenario key")
+    sub.add_parser("site", help="publish the recorded runs as a static walkthrough in docs/site/ (for GitHub Pages)")
     sub.add_parser("digest", help="write today's digest to outbox/")
     sub.add_parser("doctor", help="make one real model call to check the backend and its cost")
     kb = sub.add_parser("killbench", help="measure the kill switch's stop time in three states; writes tests/kill/RESULTS.md")
@@ -176,6 +182,16 @@ def main() -> None:
 
     if a.cmd == "setup-demo":
         setup_demo()
+    elif a.cmd == "demo":
+        import threading
+        import webbrowser
+        from .daemon import watch
+        setup_demo(next_steps=False)
+        os.environ["PROWL_BACKEND"] = "replay"
+        print("Working the 3 demo cases offline: no key, no model, $0. Opening the walkthrough. Ctrl+C to finish.", flush=True)
+        if not a.no_browser:  # the monitor is up within a second of watch() starting
+            threading.Timer(2.0, webbrowser.open, ["http://127.0.0.1:8765/walkthrough"]).start()
+        watch([DEMO_REPO], 8765)
     elif a.cmd == "watch":
         from .daemon import watch
         if a.publish:
@@ -208,10 +224,13 @@ def main() -> None:
     elif a.cmd == "eval":
         from .evals import run_eval
         clear_kill()
-        rows = run_eval(a.rounds, record=not a.offline)
+        rows = run_eval(a.rounds, record=not a.offline, only=a.only)
         failed = sum(not ok for x in rows for _, ok in x["checks"])
         print(f"{len(rows)} scenario runs, {failed} failed check(s)" + ("" if a.offline else "; appended to tests/eval/RESULTS.md"))
         raise SystemExit(1 if failed or not rows else 0)
+    elif a.cmd == "site":
+        from .site import OUT, build_site
+        print(f"{build_site()} runs published to {OUT.relative_to(ROOT)}/ (open index.html, or serve it with GitHub Pages)")
     elif a.cmd == "digest":
         from .memory import digest
         print(digest())

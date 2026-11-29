@@ -1,0 +1,10 @@
+--- a/shop/pricing.py
++++ b/shop/pricing.py
+@@ -10,3 +10,7 @@
+     if qty >= BULK_THRESHOLD:
+         total = round(total * (1 - BULK_DISCOUNT))
+     return total
++
++
++# Backward-compatible alias for the old name (renamed in 20660f3).
++line_total = price_line
