@@ -212,7 +212,8 @@ class Sentinel:
                 continue  # GitHub's API and git fetch saw different heads; retry on the next sync
             diff_base = f"refs/remotes/origin/{pr['base_ref']}" if pr else f"refs/heads/{base}"
             try:
-                merge_base = git(repo, "merge-base", diff_base, sha)
+                base_tip = git(repo, "rev-parse", "--verify", diff_base)
+                merge_base = git(repo, "merge-base", base_tip, sha)
             except subprocess.CalledProcessError:
                 self.trace.log("base_unavailable", repo=rel, branch=name, base=diff_base)
                 continue
@@ -229,10 +230,13 @@ class Sentinel:
             first = commits.splitlines()[0] if commits else name
             first = first.split(" ", 1)[1] if " " in first else first  # drop the short hash
             self.trace.log("branch_detected", repo=rel, branch=name, commit=first[:80])
-            events.append(github.annotate(rel, name, {
+            event = github.annotate(rel, name, {
                 "type": "pull_request", "repo": rel, "ref": sha, "base": merge_base, "source": f"branch:{name}",
                 "title": f"Review {name}: {first[:62]}",
                 "body": f"Branch {name} -> {diff_base}\nChanged files: {len(changes)}. Use review_changes for all paths.\n"
-                        f"\nCommits:\n{commits[:4000]}\n\nDiff preview:\n```diff\n{preview}\n```"}))
+                        f"\nCommits:\n{commits[:4000]}\n\nDiff preview:\n```diff\n{preview}\n```"})
+            if event.get("github", {}).get("pr"):
+                event["github"]["base_tip"] = base_tip
+            events.append(event)
         st["branches"] = {name: rev for name, rev in st["branches"].items() if name in branches and (not mirror or name in gh_prs)}
         return events

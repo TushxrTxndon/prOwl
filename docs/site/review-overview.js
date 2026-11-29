@@ -19,9 +19,11 @@ function reviewReceipt(actions) {
     const detached = entry.note?.includes("moved stale line comments");
     return mode + (detached ? ". Line findings were moved into the review body." : ".");
   }
-  if (entry?.delivery === "unknown" || entry?.delivery === "sending") return "GitHub delivery unconfirmed. Check the remote review before retrying.";
-  if (entry?.status === "dry-run") return "Review staged. GitHub publication is pending.";
-  if (entry?.status) return "Review publication stopped or failed. See the run result.";
+  const pending = entry?.status ? entry : actions.find(a => a.status && a.status !== "done");
+  if (pending?.delivery === "unknown" || pending?.delivery === "sending") return "GitHub delivery unconfirmed. Check the remote result before retrying.";
+  if (pending?.status?.startsWith("skipped:")) return `Publication skipped. ${pending.status.slice("skipped: ".length)}.`;
+  if (pending?.status === "dry-run") return pending.note || "Review staged. GitHub publication is pending.";
+  if (pending?.status) return "Review publication stopped or failed. See the run result.";
   return "No GitHub review recorded for this run.";
 }
 

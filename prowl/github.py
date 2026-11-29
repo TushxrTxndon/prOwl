@@ -25,6 +25,7 @@ from .trace import ROOT, RUNS, Cancelled, Trace, _atomic_write, _file_lock, asse
 STATE = RUNS / "github.json"
 MARK = "<!-- prowl -->"  # on everything prOwl posts, so it never triages its own issues
 SLUG = guard.SLUG_RE
+COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 SYNC_EVERY_S = 30
 MAX_NEW_ISSUES = 5
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -43,6 +44,10 @@ class GitHubError(Exception):
 
 class StaleReview(GitHubError):
     pass
+
+
+class ReviewPreflightError(GitHubError):
+    """Current snapshot could not be confirmed before issuing a GitHub write."""
 
 
 def _command(cmd: list[str], timeout: int, data: str | None = None,
@@ -452,16 +457,46 @@ def _require_current_pr(gh: GitHub, event: dict) -> None:
     if type(number) is not int or number < 1:
         raise GitHubError("invalid pull request number")
     guard.validate_slug(meta["slug"])
-    pr = gh.get(f"repos/{meta['slug']}/pulls/{number}")
+    pr = _preflight_read(gh, f"repos/{meta['slug']}/pulls/{number}")
     if not isinstance(pr, dict):
-        raise GitHubError("GitHub returned invalid pull request metadata")
+        raise ReviewPreflightError("GitHub returned invalid pull request metadata")
     if pr.get("state") != "open" or pr.get("draft"):
         raise StaleReview("pull request is closed or draft")
     head, base = pr.get("head") or {}, pr.get("base") or {}
-    if head.get("sha") != event.get("ref") or head.get("ref") != meta["head_ref"]:
+    if not isinstance(head, dict) or not isinstance(base, dict):
+        raise ReviewPreflightError("GitHub returned invalid head or target metadata")
+    head_sha = head.get("sha")
+    if not isinstance(head_sha, str) or not COMMIT_SHA.fullmatch(head_sha) or not head.get("ref"):
+        raise ReviewPreflightError("GitHub did not report a valid head commit and branch")
+    if meta.get("base_ref") and not base.get("ref"):
+        raise ReviewPreflightError("GitHub did not report the target branch")
+    if head_sha != event.get("ref") or head.get("ref") != meta["head_ref"]:
         raise StaleReview("pull request head changed since the review")
     if meta.get("base_ref") and base.get("ref") != meta["base_ref"]:
         raise StaleReview("pull request was retargeted since the review")
+    reviewed_base = event.get("base")
+    if not reviewed_base:  # Older manual events may only pin the head.
+        return
+    base_tip = base.get("sha")
+    if not isinstance(base_tip, str) or not COMMIT_SHA.fullmatch(base_tip):
+        raise ReviewPreflightError("GitHub did not report a valid target commit")
+    if base_tip == meta.get("base_tip"):
+        return
+    comparison = _preflight_read(gh, f"repos/{meta['slug']}/compare/{base_tip}...{head_sha}?per_page=1")
+    merge_base = comparison.get("merge_base_commit") if isinstance(comparison, dict) else None
+    actual_base = merge_base.get("sha") if isinstance(merge_base, dict) else None
+    if not isinstance(actual_base, str) or not COMMIT_SHA.fullmatch(actual_base):
+        raise ReviewPreflightError("GitHub did not report a valid merge base")
+    if actual_base != reviewed_base:
+        raise StaleReview("pull request merge base changed since the review")
+
+
+def _preflight_read(gh: GitHub, path: str):
+    try:
+        return gh.get(path)
+    except GitHubError as e:
+        status = f" (HTTP {e.http_status})" if e.http_status else ""
+        raise ReviewPreflightError(f"GitHub snapshot check unavailable{status}") from e
 
 
 def _post_review_with_fallbacks(gh: GitHub, event: dict, act: dict, err: GitHubError, run_epoch: int | None):
@@ -576,6 +611,10 @@ def _publish(event: dict, res: dict, gh: GitHub | None, live: bool | None, run_e
             break
         except StaleReview as e:
             a["status"] = f"skipped: {e}"
+            a.pop("delivery", None)  # A stale fallback can only follow an explicit rejection.
+        except ReviewPreflightError as e:
+            a.pop("delivery", None)
+            a.update(status="dry-run", note=f"{e}. Approve to retry the check.")
         except (guard.Blocked, GitHubError, subprocess.SubprocessError, OSError) as e:
             a["status"] = f"failed: {type(e).__name__}: {str(e)[:300]}"
             if a.get("delivery") == "sending":
