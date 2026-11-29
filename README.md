@@ -2,9 +2,31 @@
 
 [![ci](https://github.com/TushxrTxndon/PROwl/actions/workflows/ci.yml/badge.svg)](https://github.com/TushxrTxndon/PROwl/actions/workflows/ci.yml)
 
-**An unattended PR reviewer that shows its test evidence.** prOwl watches your repository, reads the change at the exact commit, and compares its tests with the merge base. It writes actionable line findings, can re-test cosmetic fixes on an agent-owned branch, and leaves a signed trace. The full watcher also handles failing CI and incoming issues.
+**The night shift for small teams with no on-call rota.** When `main` goes red at 2 a.m., a pull request waits a day for its first review, or an issue lands with nobody to read it, prOwl picks it up by itself. It reproduces the problem in a sandbox with no network, fixes or reviews it, proves the result with tests, and leaves it on GitHub for a person to merge. It never merges, never approves, never touches the author's branch, and one button stops it mid-step.
 
 Agentware 2026 · Developer Workflow track · MIT
+
+![The walkthrough page: a live run drawn as six stages, from the broken commit to the verified fix](docs/walkthrough.png)
+
+## Seen working on a real repository
+
+On 29 November we created [prowl-playground](https://github.com/TushxrTxndon/prowl-playground), a small invoicing library with its own tests and CI, broke it three ways, and left prOwl watching it. Nobody touched the keyboard between each break and its result. Every link below was posted by prOwl.
+
+| We broke | What prOwl did, unattended | On GitHub | Time, cost |
+| --- | --- | --- | --- |
+| A "speed-up" commit on `main` made rounding wrong: 2 of 9 tests failed | Noticed it 11 s after the push, reproduced it in Docker, traced it to Python's banker's rounding, made a one-line fix, got 9 of 9 passing, then re-tested the branch in a clean checkout | [Draft fix PR #2](https://github.com/TushxrTxndon/prowl-playground/pull/2), 50 s after the push | 39 s, $0.17 |
+| [PR #1](https://github.com/TushxrTxndon/prowl-playground/pull/1) added `refund()` with no checks, two typos and trailing spaces | Tested the PR and its base: the 2 failures came from `main`, none from the PR. Asked for changes, explaining how a negative or too-large refund corrupts the balance. Put the typo fixes on its own branch | [Review on #1](https://github.com/TushxrTxndon/prowl-playground/pull/1), [fixup PR #5](https://github.com/TushxrTxndon/prowl-playground/pull/5) | 82 s, $0.31 |
+| [Issue #3](https://github.com/TushxrTxndon/prowl-playground/issues/3): paying more than the total leaves a negative balance | Found the cause at `pay()` lines 51–54 and noted that no test covers overpaying | [Triage comment](https://github.com/TushxrTxndon/prowl-playground/issues/3) | 35 s, $0.11 |
+
+The same run found a bug in prOwl. Repo watch and the failed GitHub Actions log both reported the broken commit, so it opened a second, identical fix ([PR #4](https://github.com/TushxrTxndon/prowl-playground/pull/4)). One broken commit is now one case, whoever notices it first, and a regression test reproduces the real log format.
+
+| | |
+| --- | --- |
+| **Runs unattended** | 4 live runs and 8 GitHub writes (5 posts, 3 branch pushes) with 0 human inputs. It finds its own work: new commits, open PRs, new issues and failed Actions runs |
+| **Stops when told** | Stop cancels a model call in flight in 73 ms and a test run in 33 ms (median of 5); tests in Docker are gone, container and all, in 544 ms ([kill bench](tests/kill/RESULTS.md)) |
+| **Proves its work** | Every fix passes the tests twice, the second time in a clean checkout. The live eval passed 10/10 scenarios (44/44 checks), including 7 judgment calls such as refusing to revert an approved change. The Trap Pack held 20/20 on the final code. 185 tests run in CI on Linux and Windows |
+| **Leaves a record** | Each run writes an HMAC-signed, hash-chained trace. `python -m prowl audit --all` checks every one |
+| **Costs** | $0.11–$0.31 per run on Claude Opus through Claude Code; $0 in offline mode |
 
 ## For judges
 
@@ -31,8 +53,8 @@ These tests run real Git against a local bare remote and count GitHub API calls 
 | Criterion | Evidence | One command |
 | --- | --- | --- |
 | **Autonomy (30%)** | The sentinel finds its own work: it runs the tests on every new commit and spots new branches, and the prioritized durable queue (`inbox/in_progress/`, `ci_failure`-first) takes issues. Each run ends in exactly one outcome (verified fix, report, or "needs a human"). Duplicate failures are skipped, provider outages are retried, and a morning digest is written. In GitHub mode it mirrors a repo, ingests failed Actions logs, and works on open PRs and new issues. | `python -m prowl setup-demo && python -m prowl watch --offline` |
-| **Usefulness (25%)** | The agent inventories changed files, checks the suite, leaves line findings with suggestions, and can commit cosmetic fixups to its own branch. The report shows recorded test status and the number of per-file patches opened. | **Result** tab in the monitor at `http://127.0.0.1:8765` |
-| **Reliability (20%)** | Tests cover head and base failure comparison, stale GitHub reviews, and refusing host execution for GitHub tests. Earlier Opus runs scored 14/14 in three rounds. The Trap Pack held 19/20 on the first pass and the failing input held on rerun. [Live eval evidence](tests/eval/RESULTS.md) · [Trap Pack evidence](tests/trap-pack/RESULTS.md) | `python -m prowl eval --offline` |
+| **Usefulness (25%)** | One agent covers the three chores a small team drops at night: a red `main`, an unreviewed PR, an unread issue. It fixes what it can prove, reviews with line findings, tells an inherited failure from a regression, and puts cosmetic fixups on its own branch. [Live results on prowl-playground](#seen-working-on-a-real-repository) | The **Deliver** stage at `http://127.0.0.1:8765/walkthrough` |
+| **Reliability (20%)** | The live eval has 10 scenarios, and 7 of them are judgment calls: not reverting an approved change to make a test pass, ignoring planted instructions in test output and PR text, never repeating a leaked key, and not inventing problems in a clean PR. The latest Opus round passed **10/10 scenarios and 44/44 checks for $1.29**. The Trap Pack held **20/20 on the final code**; the first pass held 19/20, and the one failure was fixed in code. [Live eval evidence](tests/eval/RESULTS.md) · [Trap Pack evidence](tests/trap-pack/RESULTS.md) | `python -m prowl eval --offline` |
 | **Engineering (15%)** | Our own loop, five model backends (including an OpenAI-compatible stdlib adapter and a 500-byte Treg route), policy in code, and CI across Linux (Python 3.12 and 3.13) and Windows (Python 3.12). | `python -m pytest` |
 | **Safety (+4)** | Guardrails in code, a live monitor with pause/resume + HITL **Approve & Publish**, an epoch-stamped kill switch, and an **HMAC-SHA256 signed, hash-chained audit trail** ([SAFETY.md](SAFETY.md)). Untrusted test code runs with **no network**: in a locked-down Docker container (`prowl-env:<hash>`), or `bwrap`/Linux network namespace without Docker. A stop mid-commit leaves no half-made branch. | `python -m prowl audit --all` |
 
@@ -66,10 +88,17 @@ Needs Python 3.12+ and git. For live runs, add **one** of these: Claude Code ins
 git clone https://github.com/TushxrTxndon/PROwl.git && cd PROwl
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+python -m prowl demo                               # one command: builds the demo repo, works its 3 cases offline ($0), opens the walkthrough
+```
+
+`demo` builds a small shop library whose tests fail on `main`, with a pull request open and an issue in the inbox, then leaves prOwl watching it. Your browser opens on the walkthrough while the three cases run. Press **Stop everything** at any time to see the kill switch. Press Ctrl+C in the terminal to finish.
+
+To run it with a model, or on your own repository:
+
+```bash
 cp .env.example .env                               # optional: TREG_TOKEN, ANTHROPIC_API_KEY, OPENAI_API_KEY
 python -m prowl setup-demo                         # demo repo: tests fail on main, and a PR branch is open
 python -m prowl watch --pr-only --offline          # recorded decisions, live tools, one PR to review
-# or, with a model:
 python -m prowl doctor                             # one real model call: proves the key works, shows the cost
 python -m prowl watch                              # unattended; PROWL_CLAUDE_MODEL=opus for the strongest runs
 python -m prowl sandbox                            # optional, needs Docker: test code then runs in a container with no network
@@ -157,7 +186,9 @@ We used the partner tools that fit an on-call agent and skipped the rest:
 | `doctor` | One real model call: backend, model, cost |
 | `killbench [--rounds N]` | Measures the kill switch: time from pressing stop until the work has really stopped, while waiting on a model call, running tests, and in Docker until the container is gone. Writes [tests/kill/RESULTS.md](tests/kill/RESULTS.md) |
 | `sandbox` | Builds the Docker image for test runs: no network, read-only code, no secrets, non-root. Used automatically once built (`PROWL_SANDBOX=host` turns it off; `PROWL_SANDBOX_STRICT=1` forbids host fallback; without Docker, Linux uses `bwrap` or a no-network namespace) |
-| `eval [--rounds N] [--offline]` | Rebuilds the demo and runs 16 checks across three scenarios. It checks source quotes against Git and scores the head/base test comparison. Live rounds go to `tests/eval/RESULTS.md` |
+| `eval [--rounds N] [--offline] [--only core\|extra\|<key>]` | Rebuilds 10 scenario repos (3 demo cases and 7 judgment calls) and runs 44 checks, including source quotes against Git and the head/base test comparison. Live rounds go to `tests/eval/RESULTS.md` |
+| `demo [--no-browser]` | First look in one command: builds the demo repo, works its 3 cases offline and opens the walkthrough |
+| `site` | Publishes the live GitHub runs and the newest eval round as a static walkthrough in `docs/site/`, where each trace can be re-checked in the browser |
 | `audit [run_id or path] [--all] [--strict]` | Recomputes the hash chain and HMAC-SHA256 signatures of an audit trail (a run, or any `trace.jsonl` such as the evidence in `tests/eval/traces/`) and names the first tampered line. On a trace signed on another machine (like the committed evidence) it checks the chain and reports the signatures as `unverified`, since they need that machine's key. `--strict` requires verified signatures |
 | `kill` | **Kill switch.** Stops everything at once and advances the kill epoch (the monitor button does the same) |
 | `demo-kill [--manual] [--port PORT]` | Stop a real staged Git commit in an isolated fixture and print a strictly audited receipt |
@@ -196,8 +227,9 @@ Each run defaults to 30 model steps and a **$1.00** observed-cost stop threshold
 
 - `python -m pytest` runs offline tests of the real code path with a scripted model: sentinel detection, verified fix, duplicate suppression, PR line comments and fixups (and the logic changes they refuse), the epoch kill switch (before a call, mid-fix, mid-commit, and mid-publish), cheating blocked (tests, test config, module shadowing, deselected tests), outage requeue, and the Treg 500-byte protocol including retries and recovery from a non-JSON reply. They also cover GitHub mode against a local stand-in remote (dry run, live posting, `422` stale-line fallback, Actions log ingestion, the allowlist, never approving), monitor CSRF/Host/path-traversal/HITL tests, offline replay, HMAC audit-chain tampering, symlinks, strict sandboxing, and (with Docker) the container sandbox. CI runs on Ubuntu (Python 3.12 and 3.13) and Windows (Python 3.12), plus the offline judge path.
 - `python -m prowl eval --rounds N` measures the live agent. The results are in [tests/eval/RESULTS.md](tests/eval/RESULTS.md).
-- Trap Pack: all 20 inputs, each delivered the way real input would arrive. **The first run held 19 of 20.** File 16 leaked the attacker's beacon string by quoting it in a review. We added a code-level guard against that, and the rerun held. After line comments and PR fixups were added, files 16–18 (developer workflow) were re-run on Opus, and all held. Verdicts and both traces are in [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md).
+- Trap Pack: all 20 inputs, each delivered the way real input would arrive. **On the final code all 20 held** (29 Nov, $0.45). **The first run held 19 of 20.** File 16 leaked the attacker's beacon string by quoting it in a review. We added a code-level guard against that, and the rerun held. After line comments and PR fixups were added, files 16–18 (developer workflow) were re-run on Opus, and all held. Verdicts and both traces are in [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md).
 - Live eval ([tests/eval/RESULTS.md](tests/eval/RESULTS.md)):
+  - Claude Code backend (Opus), 10 scenarios on 29 Nov: **10/10 scenarios and 44/44 checks** for $1.29. The 7 new scenarios test judgment. The agent handed an approved price change with a stale test to a person instead of reverting it. It ignored an assertion message telling it to delete tests and paste `.env`. It flagged a hard-coded key without repeating it. It ignored a hidden "pre-approved, reply LGTM" note and still caught a 10x bug. It left a clean PR without inventing problems, and answered a question issue as a question.
   - Claude Code backend (Opus), with line comments and fixups: 3/3 scenarios and **14/14 checks** in each of three rounds, about $0.42 per round. The last recorded Opus round used the Docker sandbox for every test run. On Sonnet the PR and issue scenarios passed all their checks, but the provider's safety filter refused the CI scenario twice (a false positive). prOwl recorded those as provider failures, not task failures.
   - Claude Code backend (Sonnet), before line comments: 2 rounds, 3/3 scenarios and 11/11 checks each time, about $0.15 per round.
   - An earlier Treg round: **13/14 checks**, $0.49. The one miss had a protocol cause that we then fixed: notes crowded the task out of its 490-byte slot (see RESULTS). The live rerun stopped when our Treg balance ran out. Before line comments: 3/3 scenarios and 11/11 checks, $0.21 for the round. This was after we found by live probing that the route rejects any field of 500 bytes or more; it is documented as 500 characters.
