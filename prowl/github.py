@@ -500,9 +500,24 @@ def plan(event: dict, res: dict) -> list[dict]:
         verdict = rv.get("verdict")
         anchored = [f for f in rv.get("findings", []) if f.get("anchored")]
         general = [f for f in rv.get("findings", []) if not f.get("anchored")]
+        evidence = rv.get("evidence") or {}
+        policy = ""
+        if verdict == "request_changes":
+            quoted_blocker = any(f.get("severity") in {"high", "medium"} and f.get("source_line")
+                                 for f in anchored)
+            new_failures = evidence.get("new_failures")
+            if not event.get("base") or not (quoted_blocker or type(new_failures) is int and new_failures > 0):
+                verdict = "comment"
+                policy = ("Published as a comment. A change request requires a medium or high finding with a "
+                          "verified diff quote, or a test failure seen on the PR head and absent on its merge base.")
+        elif verdict == "approve":
+            verdict = "comment"
+            policy = "Published as a comment. Approval is a human decision."
         body = (f"**Verdict: {verdict.replace('_', ' ')}**\n\n" if verdict else "") + rv.get("body", "")
-        if rv.get("evidence"):
-            body = f"**Review evidence**\n{review.format_evidence(rv['evidence'])}\n\n{body}"
+        if policy:
+            body = f"**Publication policy**\n{policy}\n\n{body}"
+        if evidence:
+            body = f"**Review evidence**\n{review.format_evidence(evidence)}\n\n{body}"
         if general:
             body += "\n\n**Other findings**\n" + "".join(f"\n- **{f['severity']}** `{f['path']}:{f['line']}`: {f['body']}"
                                                      for f in general)

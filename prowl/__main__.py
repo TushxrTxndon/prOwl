@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 
 from .trace import ROOT, RUNS, clear_kill, epoch, kill, replay
@@ -70,14 +71,28 @@ def _format_audit(label: str, r: dict, strict: bool) -> str:
     return f"{label}: {r['status']}{sig} ({r['records']} records){where}"
 
 
-def audit(run_id: str | None, all_runs: bool, strict: bool = False) -> int:
+def audit(run_id: str | None, all_runs: bool, strict: bool = False, *, expect_head: str | None = None) -> int:
     """Recompute each trace's hash chain (and HMAC signatures). Exit code 1 on tampering, or unsigned under --strict."""
     from .trace import verify_chain
 
+    if expect_head is not None:
+        if all_runs or not run_id or not re.fullmatch(r"[a-fA-F0-9]{64}", expect_head):
+            print("--expect-head needs one explicit run ID or path and a 64-digit SHA-256 hash.")
+            return 2
+        expect_head = expect_head.lower()
+
+    def check(label: str, report: dict) -> bool:
+        print(_format_audit(label, report, strict))
+        if expect_head is not None:
+            if report.get("head") != expect_head:
+                print("Final record hash differs from the expected SHA-256.")
+                return True
+            print("Final record hash matches the expected SHA-256.")
+        return _audit_failed(report, strict)
+
     if run_id and Path(run_id).is_file():  # a trace anywhere, e.g. the committed evidence in tests/eval/traces/
         r = verify_chain(Path(run_id), strict=strict)
-        print(_format_audit(run_id, r, strict))
-        return 1 if _audit_failed(r, strict) else 0
+        return int(check(run_id, r))
     dirs = sorted(d for d in RUNS.glob("*") if (d / "trace.jsonl").exists())
     if not all_runs:
         dirs = [RUNS / run_id] if run_id else [d for d in dirs if d.name.startswith("2")][-1:]
@@ -91,8 +106,7 @@ def audit(run_id: str | None, all_runs: bool, strict: bool = False) -> int:
             bad += 1
             continue
         r = verify_chain(d / "trace.jsonl", d.name, strict=strict)
-        bad += _audit_failed(r, strict)
-        print(_format_audit(d.name, r, strict))
+        bad += check(d.name, r)
     return 1 if bad else 0
 
 
@@ -152,6 +166,8 @@ def main() -> None:
     preview = sub.add_parser("preview", help="review one open GitHub pull request and save a local report")
     preview.add_argument("repo", metavar="OWNER/REPO")
     preview.add_argument("number", type=int, metavar="NUMBER")
+    preview.add_argument("--checks-only", action="store_true",
+                         help="compare head and merge-base tests without a model")
     r = sub.add_parser("run", help="handle one event file now")
     r.add_argument("event")
     for cmd in (w, r):
@@ -160,6 +176,7 @@ def main() -> None:
     au.add_argument("run_id", nargs="?", help="a run id, or the path of any trace.jsonl")
     au.add_argument("--all", action="store_true", help="every run, the sentinel's log included")
     au.add_argument("--strict", action="store_true", help="require valid HMAC-SHA256 signatures on all records")
+    au.add_argument("--expect-head", metavar="SHA256", help="also require an exact final record hash for one named trace")
     sub.add_parser("kill", help="kill switch: stop every run immediately")
     proof = sub.add_parser("demo-kill", help="exercise Stop and Resume at a real Git commit boundary and print a signed receipt")
     proof.add_argument("--manual", action="store_true", help="wait for clicks in the live monitor")
@@ -212,6 +229,8 @@ def main() -> None:
             run_epoch = epoch()
             with tempfile.TemporaryDirectory(prefix="prowl-preview-") as directory:
                 event = github.preview_event(a.repo, a.number, Path(directory) / "repo", run_epoch=run_epoch)
+                if a.checks_only:
+                    event["checks_only"] = True
                 result = handle(event, retry=False, run_epoch=run_epoch)
         except (github.GitHubError, guard.Blocked, Cancelled, ValueError, OSError, subprocess.SubprocessError) as e:
             if isinstance(e, subprocess.SubprocessError):
@@ -240,7 +259,7 @@ def main() -> None:
         repos = a.repo or ([DEMO_REPO] if not a.github and (ROOT / DEMO_REPO / ".git").exists() else [])
         watch(repos, a.port or None, github_slugs=a.github, pr_only=a.pr_only)
     elif a.cmd == "audit":
-        raise SystemExit(audit(a.run_id, a.all, strict=a.strict))
+        raise SystemExit(audit(a.run_id, a.all, strict=a.strict, expect_head=a.expect_head))
     elif a.cmd == "run":
         from .daemon import handle, validate
         event = json.loads(Path(a.event).read_text(encoding="utf-8"))

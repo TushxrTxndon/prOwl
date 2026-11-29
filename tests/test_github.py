@@ -238,6 +238,60 @@ def test_an_approve_verdict_is_never_posted_as_an_approval(hub):
     res = daemon.handle(pr, ScriptedBackend([approve]), retry=False)
     github.publish(pr, res, gh=github.GitHub(fake), live=True)
     assert fake.posts[-1][1]["event"] == "COMMENT"
+    assert "**Verdict: comment**" in fake.posts[-1][1]["body"]
+
+
+@pytest.mark.parametrize("finding", ["off_diff", "nit"])
+def test_change_request_with_no_qualifying_evidence_is_a_comment(hub, finding):
+    w, fake, _, tmp_path = hub
+    _, found = events_of(w, tmp_path)
+    pr = found["pull_request"]
+    step = review_script(trace.ROOT / pr["repo"], pr["ref"])[-1]
+    quoted, _, general = step["args"]["findings"]
+    step["args"]["findings"] = [{**general, "severity": "high"} if finding == "off_diff" else {**quoted, "severity": "low"}]
+    res = daemon.handle(pr, ScriptedBackend([step]), retry=False)
+    acts = github.publish(pr, res, gh=github.GitHub(fake), live=True)
+    assert acts[-1]["status"] == "done"
+    _, payload = fake.posts[-1]
+    assert payload["event"] == "COMMENT" and "**Verdict: comment**" in payload["body"]
+    assert "verified diff quote" in payload["body"]
+    assert bool(payload["comments"]) == (finding == "nit")
+
+
+def test_new_head_test_failure_can_support_change_request_without_line_finding(hub):
+    w, fake, bare, tmp_path = hub
+    src = tmp_path / "src"
+    subprocess.run(["git", "-C", str(src), "checkout", "-q", PR_BRANCH], check=True)
+    (src / "tests" / "test_new_regression.py").write_text("def test_new_regression():\n    assert False\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(src), "add", "tests/test_new_regression.py"], check=True)
+    subprocess.run(["git", "-C", str(src), "-c", "user.email=test@example.com", "-c", "user.name=Test",
+                    "commit", "-qm", "Add a failing test"], check=True)
+    subprocess.run(["git", "-C", str(src), "push", "-q", str(bare), "HEAD:refs/pull/1/head"], check=True)
+    head = subprocess.check_output(["git", "-C", str(src), "rev-parse", "HEAD"], text=True).strip()
+    fake.data[f"repos/{SLUG}/pulls?state=open&per_page=50"][0]["head"]["sha"] = head
+    _, found = events_of(w, tmp_path)
+    pr = found["pull_request"]
+    res = daemon.handle(pr, ScriptedBackend([{"tool": "post_report", "args": {
+        "kind": "review", "title": "New test failure", "body": "A test fails on the PR head.", "verdict": "request_changes",
+    }}]), retry=False)
+    github.publish(pr, res, gh=github.GitHub(fake), live=True)
+    payload = fake.posts[-1][1]
+    assert payload["event"] == "REQUEST_CHANGES" and not payload["comments"]
+    report = json.loads((daemon.OUTBOX / res["run_id"] / "review.json").read_text(encoding="utf-8"))
+    assert report["evidence"]["new_failures"] == 1
+
+    preview = github.preview_event(SLUG, 1, tmp_path / "preview", gh=github.GitHub(fake), remote=str(bare))
+    preview["checks_only"] = True
+    checked = daemon.handle(preview, retry=False)
+    box = daemon.OUTBOX / checked["run_id"]
+    check_report = json.loads((box / "review.json").read_text(encoding="utf-8"))
+    assert checked["cost"] == 0 and checked["outcome"] == "report:review" and not (box / "github.json").exists()
+    assert check_report["verdict"] == "comment" and check_report["evidence"]["new_failures"] == 1
+    assert "tests/test_new_regression.py::test_new_regression" in check_report["body"]
+    audit_log = trace.RUNS / checked["run_id"] / "trace.jsonl"
+    records = [json.loads(line) for line in audit_log.read_text(encoding="utf-8").splitlines()]
+    assert records[0]["backend"] == "checks-only" and all(r["kind"] != "model" for r in records)
+    assert trace.verify_chain(audit_log, checked["run_id"], strict=True)["ok"]
 
 
 def test_verified_ci_fix_becomes_a_draft_pr(hub):

@@ -286,6 +286,28 @@ pre { margin: 6px 0 0; padding: 12px 14px; max-width: 100%; overflow-x: auto; wh
       <nav id="receipts" aria-label="Published on GitHub" hidden></nav>
       </div>
       <dl class="facts" id="facts"></dl>
+      <section class="trace-proof" id="trace-proof" aria-labelledby="trace-proof-title" hidden>
+        <div class="trace-proof-head">
+          <div><h3 id="trace-proof-title">Verify the run receipt</h3>
+            <p>Check the downloaded records against their reference hash. The experiments edit a temporary copy in this browser.</p></div>
+          <a id="trace-download" download="trace.jsonl">Download JSONL</a>
+        </div>
+        <div class="trace-buttons" aria-label="Trace integrity experiments" role="group">
+          <button type="button" data-proof="original">Verify original</button>
+          <button type="button" data-proof="altered">Alter one record</button>
+          <button type="button" data-proof="truncated">Remove final record</button>
+        </div>
+        <p class="trace-result" id="trace-result" role="status" aria-atomic="true"></p>
+        <details class="trace-reference">
+          <summary>Reference hash and share link</summary>
+          <p id="trace-reference-note"></p>
+          <code id="trace-hash"></code>
+          <p><a id="trace-permalink">Open a link pinned to this hash</a></p>
+          <p>Check the downloaded file locally</p>
+          <code id="trace-command"></code>
+          <p>Strict HMAC verification uses the key on the installation that signed the run.</p>
+        </details>
+      </section>
       <div class="replaying" id="replaying" hidden></div>
       <h3 class="journey-title">Run timeline</h3>
       <ol class="line" id="line" aria-label="Stages of this run"></ol>

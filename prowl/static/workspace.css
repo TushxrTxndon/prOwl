@@ -39,6 +39,23 @@ body { overflow-wrap: anywhere; }
 .facts div { border: none; padding: 0; }
 .facts dt { font-size: 12px; }
 .facts dd { font-family: var(--code); font-size: 13px; }
+.trace-proof { margin: 0 0 28px; padding: clamp(14px, 2vw, 22px); background: var(--cabin); border: 1px solid var(--rule); border-radius: 9px; }
+.trace-proof-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 18px; }
+.trace-proof h3 { margin: 0; font-size: 17px; }
+.trace-proof p { margin: 5px 0 0; color: var(--mist); font-size: 14px; }
+.trace-proof a, .trace-reference summary { color: var(--track); font-size: 14px; }
+.trace-buttons { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+.trace-buttons button { padding: 8px 12px; min-height: 40px; color: var(--track); background: var(--night); border: 1px solid var(--rule); border-radius: 6px; font: 600 13px var(--ui); cursor: pointer; }
+.trace-buttons button:first-child { background: var(--track); color: var(--night); border-color: var(--track); }
+.trace-buttons button:hover { border-color: var(--track); }
+.trace-buttons button:first-child:hover { background: #d2e9e5; }
+.trace-buttons button[aria-disabled="true"] { opacity: .72; cursor: wait; }
+.trace-proof .trace-result { min-height: 1.6em; margin-top: 12px; }
+.trace-proof .trace-result[data-state="ok"] { color: var(--green); }
+.trace-proof .trace-result[data-state="failed"] { color: #f6acaa; }
+.trace-reference { margin-top: 10px; }
+.trace-reference summary { cursor: pointer; }
+.trace-reference code { display: block; margin: 5px 0; overflow-wrap: anywhere; }
 .journey-title { margin: 0 0 14px; font-size: 18px; letter-spacing: -.025em; }
 .board { border-radius: 8px; }
 .stn button[aria-pressed=true] .board { background: #313f41; }

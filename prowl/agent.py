@@ -148,6 +148,7 @@ def run(event: dict, backend=None, *, run_epoch: int | None = None) -> dict:
     trace = Trace(run_id)
     run_epoch = epoch() if run_epoch is None else run_epoch
     preview = bool(event.get("preview"))
+    checks_only = preview and event["type"] == "pull_request" and bool(event.get("checks_only"))
 
     if not is_live(run_epoch):
         trace.log("killed", reason=stop_reason() or "epoch changed", stopped_after_ms=stop_age_ms())
@@ -156,7 +157,7 @@ def run(event: dict, backend=None, *, run_epoch: int | None = None) -> dict:
                 "run_epoch": run_epoch, "retryable": False, "fatal_backend": False, "error": None}
 
     try:
-        if backend is None:
+        if backend is None and not checks_only:
             available = [tool for tool in active_tools() if not preview or tool["name"] not in PREVIEW_BLOCKED_TOOLS]
             backend = make_backend(SYSTEM, SYSTEM_COMPACT, available, event=event)
     except NoRecording as e:  # offline mode met an event it has no recorded decisions for: say so, do not guess
@@ -182,7 +183,7 @@ def run(event: dict, backend=None, *, run_epoch: int | None = None) -> dict:
         ws_kw["require_docker"] = True
     try:
         ws = Workspace(ROOT / event["repo"], trace.dir, run_id, event_text=event_text(event), ref=event.get("ref"),
-                       obs_limit=backend.obs_limit, allow_fix=event["type"] != "pull_request",
+                       obs_limit=12_000 if checks_only else backend.obs_limit, allow_fix=event["type"] != "pull_request",
                        review_base=event.get("base") if event["type"] == "pull_request" else None, **ws_kw)
     except (Cancelled, TraceCancelled) as e:
         trace.log("killed", reason=stop_reason() or str(e), stopped_after_ms=stop_age_ms())
@@ -200,21 +201,40 @@ def run(event: dict, backend=None, *, run_epoch: int | None = None) -> dict:
         ws.run_epoch = run_epoch
     except Exception:
         pass
-    try:
-        backend.run_epoch = run_epoch
-    except Exception:
-        pass
+    if not checks_only:
+        try:
+            backend.run_epoch = run_epoch
+        except Exception:
+            pass
 
-    trace.log("run_start", event={k: v for k, v in event.items() if k != "body"}, backend=backend.name,
-              model=getattr(backend, "model", None), max_steps=max_steps, max_cost_usd=max_cost, sandbox=sandbox())
-    backend.start(build_task(event, backend.compact), ws.read_event(0), run_id)
+    trace.log("run_start", event={k: v for k, v in event.items() if k != "body"},
+              backend="checks-only" if checks_only else backend.name,
+              model=None if checks_only else getattr(backend, "model", None), max_steps=max_steps,
+              max_cost_usd=max_cost, sandbox=sandbox())
+    if not checks_only:
+        backend.start(build_task(event, backend.compact), ws.read_event(0), run_id)
 
     stop, invalid_streak, retryable, fatal_backend, error = None, 0, False, False, None
     seen, edits, spins = {}, 0, 0  # no-progress guard: the same call again, with nothing edited in between
     try:
         if event["type"] == "pull_request" and event.get("base") and event.get("ref"):
             # The evidence belongs to the original commits, even if the model never asks for it.
-            _execute(ws, Call("preflight", "compare_tests", {}), trace)
+            _, comparison_failed = _execute(ws, Call("preflight", "compare_tests", {}), trace)
+            if checks_only and is_live(run_epoch):
+                failures = ws._new_test_failures()
+                body = "This checks-only preview covers the tests on the pinned PR head and merge base. No model was used."
+                if comparison_failed or failures is None:
+                    body += " A comparable test result was unavailable. See the recorded evidence below."
+                elif failures:
+                    safe_ids = [f for f in sorted(failures)[:12] if "`" not in f and review.safe_source_line(f) == f]
+                    if safe_ids:
+                        body += "\n\n### New failure IDs\n" + "\n".join(f"- `{test_id}`" for test_id in safe_ids)
+                _execute(ws, Call("checks-only", "post_report", {
+                    "kind": "review", "title": "PR test comparison", "body": body, "verdict": "comment",
+                }), trace, preview=True)
+                stop = "done" if ws.outcome else "could not save the checks-only report"
+        if checks_only and stop is None:
+            stop = "killed" if not is_live(run_epoch) else "checks-only preview needs both commits"
         while stop is None:
             if not is_live(run_epoch):
                 stop = "killed"

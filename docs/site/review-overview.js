@@ -33,7 +33,7 @@ function reviewOverviewHtml(detail) {
   const { findings, evidence } = overview;
   const rank = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
   const ordered = [...findings].sort((a,b) => (rank[a.severity] ?? 5) - (rank[b.severity] ?? 5));
-  const verdict = !overview.completed ? "Review incomplete" : overview.verdict === "request_changes" ? "Changes recommended" :
+  const verdict = !overview.completed ? "Review incomplete" : detail.summary.checks_only ? "Checks-only preview" : overview.verdict === "request_changes" ? "Changes recommended" :
     findings.length ? "Review findings" : "No findings reported";
   const notes = ordered.map(f => {
     const text = f.body.trim();

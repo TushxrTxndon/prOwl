@@ -11,3 +11,5 @@ A recorded PR leads with the review verdict and its highest-severity grounded fi
 The monitor opens on the selected run and its GitHub publication controls. The run sidebar offers an attention filter. Publication uses the server’s action receipt for success, partial failure, and uncertain delivery. Repository activity, issue intake, and the workflow map use native disclosures. The monitor and walkthrough share the existing CSS variables in `workspace.css`.
 
 The run list filters by attention and searches by title, repository, or delivery. Completed runs default to the report. Active runs default to activity. A selected tab remains in the URL.
+
+The published walkthrough puts trace verification alongside the run's evidence. Verify, edit, and truncate operate on separate browser copies of the same JSONL. The result uses text and the shared status colors. A hash-pinned link carries the reference into a new session. The README uses the stop drill receipt for its brief animation and supplies a still image for reduced motion.

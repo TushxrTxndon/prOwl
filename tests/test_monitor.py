@@ -219,15 +219,19 @@ def test_published_site_carries_runs_and_byte_exact_traces(tmp_path):
     page = (out / "index.html").read_text(encoding="utf-8")
     assert '<meta name="prowl-static" content="1">' in page and '<meta name="prowl-token"' not in page
     assert 'src="walkthrough.js"' in page and "script-src 'self'" in page
+    assert 'id="trace-proof"' in page and 'data-proof="truncated"' in page
     assert (out / "walkthrough.js").is_file()
     state = json.loads((out / "data" / "state.json").read_text(encoding="utf-8"))
     detail = json.loads((out / "data" / "runs" / f"{res['run_id']}.json").read_text(encoding="utf-8"))
     assert [r["id"] for r in state["runs"]] == [res["run_id"]] and detail["summary"]["state"] == "escalated"
     assert (out / "data" / "traces" / f"{res['run_id']}.jsonl").read_bytes() == (RUNS / res["run_id"] / "trace.jsonl").read_bytes()
+    assert detail["chain"]["head"] == trace.verify_chain(RUNS / res["run_id"] / "trace.jsonl", res["run_id"])["head"]
 
 
 def test_poll_reuses_completed_summaries_and_detects_new_evidence(tmp_path, monkeypatch):
     from prowl import dashboard
+
+    assert dashboard.summarize("partial", [{"kind": "run_end"}])["state"] == "incomplete"
 
     monkeypatch.setattr(dashboard, "RUNS", tmp_path / "runs")
     monkeypatch.setattr(dashboard, "OUTBOX", tmp_path / "outbox")

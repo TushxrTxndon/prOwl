@@ -374,6 +374,21 @@ def test_memory_digest_and_cli_audit_strict_and_empty_replay(tmp_path, monkeypat
         cli.run_replay(None)
 
 
+def test_cli_can_pin_signed_trace_and_reject_truncation(tmp_path, monkeypatch):
+    from prowl import __main__ as cli
+    monkeypatch.setattr(trace, "RUNS", tmp_path / "runs")
+    run = trace.Trace("audit-pinned")
+    run.log("run_start")
+    run.log("run_end", outcome="report:review")
+    expected = trace.verify_chain(run.path, strict=True)["head"]
+    assert cli.audit(str(run.path), False, strict=True, expect_head=expected.upper()) == 0
+    shortened = tmp_path / "trace.jsonl"
+    shortened.write_bytes(run.path.read_bytes().splitlines(keepends=True)[0])
+    assert cli.audit(str(shortened), False, strict=True) == 0
+    assert cli.audit(str(shortened), False, strict=True, expect_head=expected) == 1
+    assert cli.audit(str(shortened), False, expect_head="bad") == 2
+
+
 def test_a_flaky_test_is_caught_by_the_rerun_and_never_fixed(tmp_path):
     from prowl import memory
     repo = tmp_path / "flaky"

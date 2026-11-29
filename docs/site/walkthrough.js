@@ -381,10 +381,11 @@ function safetyHtml(b, recs) {
   return `<h3 id="safety-title">Safety for this run</h3><div class="tiles">` + [
     tile(blocks ? "warn" : "ok", "Guard", `${plural(calls, "action")} checked in code, ${blocks} blocked`),
     tile(pct > 75 ? "warn" : "ok", "Budget", `${esc(steps)} of ${esc(s.max_steps)} steps, ${money(cost)} of ${money(s.max_cost_usd)}<span class="gauge"><i style="width:${pct}%"></i></span>`),
-    tile(s.sandbox === "host" ? "warn" : "ok", "Sandbox", `Test code ran in ${esc(SANDBOX[s.sandbox] || s.sandbox || "the sandbox")}`),
+    tile(s.sandbox === "host" ? "warn" : "ok", "Sandbox", b.ev.github
+      ? "GitHub test execution requires Docker with no network."
+      : `Configured test runner: ${esc(SANDBOX[s.sandbox] || s.sandbox || "unknown")}`),
     tile(!c ? "" : c.status === "intact" ? "ok" : c.status === "broken" ? "stop" : "warn", "Audit trail", STATIC
-      ? `${esc(chain)} when published. ${rechecked[selected] ? `<span class="${rechecked[selected].ok ? "good" : "bad"}">${esc(rechecked[selected].text)}</span>`
-        : `<button class="more" type="button" id="recheck">Re-check it in your browser</button>`}`
+      ? `${esc(chain)} when published. <a href="#trace-proof" data-trace-jump>Verify the run receipt</a>`
       : `${esc(chain)}. Check it with <code>python -m prowl audit ${esc(selected)}</code>`),
     tile(killedRec || S.killed ? "stop" : "ok", "Kill switch", killBody),
   ].join("") + `</div>`;
@@ -462,6 +463,7 @@ function receiptLinks(actions) {
 function renderCase() {
   const has = !!detail;
   $("case-empty").hidden = has; $("case-body").hidden = !has;
+  renderTraceProof();
   if (!has) return;
   const recs = detailRecs(), b = stagesFor(recs), sum = detail.summary;
   // follow the run while it moves; a finished run opens on what it delivered, a stopped one where it stopped
@@ -630,33 +632,99 @@ $("banner").addEventListener("click", async e => {
   try { await getJSON("/api/resume", { method: "POST" }); } catch (err) { $("action-error").hidden = false; $("action-error").textContent = "Could not resume: " + err.message;  btn.disabled = false; }
   tick();
 });
-/* the published copy: re-hash a trace in the browser, the same chain prowl audit checks */
-const rechecked = {};
+/* Published evidence: check exact record bytes against the recorded or bookmarked head. */
+const PROOF_SHA = /^[a-f0-9]{64}$/;
 const sha256 = async s => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map(b => b.toString(16).padStart(2, "0")).join("");
-async function recheck(id, published) {
-  const response = await fetch(`data/traces/${encodeURIComponent(id)}.jsonl`);
-  if (!response.ok) throw new Error(`trace download returned HTTP ${response.status}`);
-  const lines = (await response.text()).split("\n").map(l => l.replace(/\r$/, "")).filter(l => l.trim());
-  if (!published?.head || lines.length !== published.records)
-    return { ok: false, text: "Trace record count differs from the published run, or its reference hash is missing." };
-  let expected = await sha256("prowl-trace:" + id);
+let proofScope = null;
+
+function proofStatus(text, state = "") {
+  const result = $("trace-result");
+  result.textContent = text;
+  result.dataset.state = state;
+}
+
+function renderTraceProof() {
+  const panel = $("trace-proof");
+  panel.hidden = !STATIC || !detail?.chain || !!replay;
+  if (panel.hidden && (!detail || !STATIC)) {
+    proofScope?.request?.abort();
+    proofScope = null;
+  }
+  if (panel.hidden) return;
+  const id = detail.summary.id, chain = detail.chain;
+  const params = new URLSearchParams(location.hash.slice(1));
+  const pinned = params.get("run") === id ? params.get("sha256") : null;
+  const expected = pinned ?? chain.head;
+  if (proofScope?.id === id && proofScope.expected === expected && proofScope.pinned === pinned) return;
+  proofScope?.request?.abort();
+  const url = `data/traces/${encodeURIComponent(id)}.jsonl`;
+  const valid = typeof expected === "string" && PROOF_SHA.test(expected);
+  proofScope = {id, expected, pinned, url, records: chain.records, valid};
+  $("trace-download").href = url;
+  $("trace-hash").textContent = valid ? expected : "Unavailable";
+  $("trace-command").textContent = valid ? `python -m prowl audit trace.jsonl --expect-head ${expected}` : "Reference hash unavailable";
+  $("trace-reference-note").textContent = pinned === null
+    ? "Reference supplied by this published walkthrough." : "Reference supplied by the SHA-256 pin in this link.";
+  const pin = $("trace-permalink");
+  pin.hidden = !valid;
+  if (valid) pin.href = `#${new URLSearchParams({run: id, sha256: expected})}`;
+  panel.querySelectorAll("button[data-proof]").forEach(button => { button.disabled = !valid; button.removeAttribute("aria-disabled"); });
+  proofStatus(valid ? "Choose a check to verify this receipt." : "A valid SHA-256 reference is required.", valid ? "" : "failed");
+}
+
+async function verifyTraceProof(lines, {id, expected, records}) {
+  if (lines.length !== records)
+    return {ok: false, text: `Record count mismatch. Found ${lines.length} records, expected ${records}.`};
+  let prev = await sha256("prowl-trace:" + id);
   const legacy = await sha256("nightshift-trace:" + id);  // trails written before the rename
   for (let i = 0; i < lines.length; i++) {
-    const record = JSON.parse(lines[i]);
-    if (record.run !== id || (record.prev !== expected && !(i === 0 && record.prev === legacy)))
-      return { ok: false, text: `Trace verification failed at record ${i + 1}.` };
-    expected = await sha256(lines[i]);
+    let record;
+    try { record = JSON.parse(lines[i]); } catch { return {ok: false, text: `Invalid JSON at record ${i + 1}.`}; }
+    if (record?.run !== id || (record.prev !== prev && !(i === 0 && record.prev === legacy)))
+      return {ok: false, text: `Hash chain broke at record ${i + 1}.`};
+    prev = await sha256(lines[i]);
   }
-  if (expected !== published.head) return { ok: false, text: "Final trace hash differs from the published run." };
-  return { ok: true, text: `Re-checked here: all ${lines.length} records and the final hash match the published run.` };
+  if (prev !== expected) return {ok: false, text: "Final hash differs from the reference hash."};
+  return {ok: true, text: `All ${lines.length} records and the final hash match the reference.`};
 }
-$("safety").addEventListener("click", async e => {
-  const b = e.target.closest("#recheck"); if (!b) return;
-  b.disabled = true; b.textContent = "Checking…";
-  const id = selected;
-  try { rechecked[id] = await recheck(id, detail.chain); } catch (err) { rechecked[id] = { ok: false, text: "Could not check: " + err.message }; }
-  renderCase();
+
+$("trace-proof").addEventListener("click", async e => {
+  const button = e.target.closest("button[data-proof]"), scope = proofScope;
+  if (!button || !scope?.valid || scope.request) return;
+  scope.request = new AbortController();
+  const buttons = $("trace-proof").querySelectorAll("button[data-proof]");
+  buttons.forEach(b => b.setAttribute("aria-disabled", "true"));
+  proofStatus("Checking the receipt…");
+  try {
+    const response = await fetch(scope.url, {signal: scope.request.signal});
+    if (!response.ok) throw new Error(`Download returned HTTP ${response.status}.`);
+    const original = (await response.text()).split("\n").map(line => line.replace(/\r$/, "")).filter(line => line.trim());
+    const verified = await verifyTraceProof(original, scope);
+    if (proofScope !== scope) return;
+    if (!verified.ok || button.dataset.proof === "original") {
+      proofStatus(verified.text, verified.ok ? "ok" : "failed");
+      return;
+    }
+    const altered = button.dataset.proof === "altered";
+    const copy = altered ? [original[0] + " ", ...original.slice(1)] : original.slice(0, -1);
+    const experiment = await verifyTraceProof(copy, scope);
+    if (proofScope !== scope) return;
+    const label = altered ? "Edited copy" : "Truncated copy";
+    proofStatus(experiment.ok ? `${label} unexpectedly passed verification.` : `${label} rejected. ${experiment.text}`,
+      experiment.ok ? "failed" : "ok");
+  } catch (error) {
+    if (proofScope === scope) proofStatus(`Could not verify this receipt. ${error.message} Try again.`, "failed");
+  } finally {
+    if (proofScope === scope) buttons.forEach(b => b.removeAttribute("aria-disabled"));
+    scope.request = null;
+  }
 });
+$("safety").addEventListener("click", e => {
+  if (!e.target.closest("[data-trace-jump]")) return;
+  e.preventDefault();
+  $("trace-proof").querySelector("button:not(:disabled)")?.focus();
+});
+window.addEventListener("hashchange", () => { if (STATIC) renderTraceProof(); });
 
 // a case can be linked to, and #run=<id>&replay=1 opens straight into its replay
 const hash = new URLSearchParams(location.hash.slice(1));
