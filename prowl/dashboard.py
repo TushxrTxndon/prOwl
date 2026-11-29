@@ -14,6 +14,7 @@ from .tools import OUTBOX
 from .trace import ROOT, RUNS, Cancelled, clear_kill, epoch, is_live, kill, killed, stop_reason, verify_chain
 
 PAGE = Path(__file__).parent / "static" / "monitor.html"
+PAGES = {"/": PAGE, "/index.html": PAGE, "/walkthrough": PAGE.with_name("walkthrough.html")}
 HEARTBEAT = RUNS / "watcher.json"
 RUN_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\-]{0,127}$")
 _FALLBACK_TOKEN = secrets.token_urlsafe(24)
@@ -231,9 +232,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._valid_host():
             return self._send({"error": "invalid Host header"}, code=403)
-        if self.path in ("/", "/index.html"):
+        if self.path in PAGES:
             tok = getattr(self.server, "csrf_token", _FALLBACK_TOKEN)
-            html = PAGE.read_text(encoding="utf-8").replace(
+            html = PAGES[self.path].read_text(encoding="utf-8").replace(
                 '<meta name="prowl-token" content="">', f'<meta name="prowl-token" content="{tok}">', 1
             )
             return self._send(html, "text/html; charset=utf-8")
@@ -274,6 +275,7 @@ def serve(port: int = 8765, background: bool = True):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.csrf_token = secrets.token_urlsafe(24)
     print(f"monitor: http://127.0.0.1:{server.server_address[1]}", flush=True)
+    print(f"walkthrough (start here): http://127.0.0.1:{server.server_address[1]}/walkthrough", flush=True)
     if background:
         threading.Thread(target=server.serve_forever, daemon=True).start()
     else:

@@ -7,18 +7,18 @@
 <title>prOwl</title>
 <style>
 :root {
-  --panel: #1F2B2A;      /* signal-box panel */
-  --panel-2: #26363A;    /* raised blocks */
-  --panel-3: #2E403F;
-  --rule: #3A4C4A;
-  --track: #DCD6C3;      /* ivory track */
-  --track-dim: #475957;
-  --text: #ECE7DA;
-  --muted: #A3B1AD;
-  --green: #79C79A;      /* proceed: done, allowed */
-  --amber: #F0B44C;      /* caution: working, needs you */
-  --red: #E8635A;        /* stop: blocked, stopped */
-  --lamp-off: #3E4F4D;
+  --panel: #0E1522;      /* signal box at night: matches the walkthrough */
+  --panel-2: #162133;    /* raised blocks */
+  --panel-3: #1E2C44;
+  --rule: #2C3D5A;
+  --track: #EADFC2;      /* ivory track */
+  --track-dim: #33445F;
+  --text: #EAF0F8;
+  --muted: #AEBBCE;
+  --green: #5BD48E;      /* proceed: done, allowed */
+  --amber: #F7B843;      /* caution: working, needs you */
+  --red: #FF6B5E;        /* stop: blocked, stopped */
+  --lamp-off: #33445F;
   --ui: "Bahnschrift", "DIN Alternate", "DIN Next", "Barlow", "Roboto Condensed", "Segoe UI", system-ui, sans-serif;
   --ui-narrow: "Bahnschrift SemiCondensed", "Bahnschrift", "DIN Condensed", "Roboto Condensed", "Arial Narrow", sans-serif;
   --code: "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", ui-monospace, monospace;
@@ -42,20 +42,21 @@ code, pre { font-family: var(--code); font-size: 13px; }
 .tonight div { display: flex; flex-direction: column-reverse; }
 .tonight dt { font-size: 13px; color: var(--muted); }
 .tonight dd { margin: 0; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.kill { background: var(--red); color: #1E1414; border: 0; border-radius: 6px; padding: 10px 18px; font-weight: 700; cursor: pointer; }
+.walk { color: var(--track); }
+.kill { background: var(--red); color: #2B0906; border: 0; border-radius: 6px; padding: 10px 18px; font-weight: 700; cursor: pointer; }
 .kill:hover { filter: brightness(1.08); }
 .kill:disabled { background: var(--panel-3); color: var(--muted); cursor: default; }
-.banner { margin: 0; padding: 12px 24px; background: #3A2523; border-bottom: 1px solid var(--red); display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.banner { margin: 0; padding: 12px 24px; background: #2A1418; border-bottom: 1px solid var(--red); display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .resume { background: var(--green); color: #142218; border: 0; border-radius: 6px; padding: 7px 14px; font-weight: 700; cursor: pointer; }
 .resume:hover { filter: brightness(1.08); }
 .resume:disabled { background: var(--panel-3); color: var(--muted); cursor: default; }
 
 /* lamps */
 .lamp { display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: var(--lamp-off); flex: none; }
-.lamp.ok { background: var(--green); box-shadow: 0 0 8px #79C79A66; }
-.lamp.live { background: var(--amber); box-shadow: 0 0 10px #F0B44C88; animation: pulse 1.2s ease-in-out infinite; }
+.lamp.ok { background: var(--green); box-shadow: 0 0 8px #5BD48E8C; }
+.lamp.live { background: var(--amber); box-shadow: 0 0 10px #F7B84399; animation: pulse 1.2s ease-in-out infinite; }
 .lamp.warn { background: var(--amber); }
-.lamp.stop { background: var(--red); box-shadow: 0 0 8px #E8635A66; }
+.lamp.stop { background: var(--red); box-shadow: 0 0 8px #FF6B5E99; }
 @keyframes pulse { 50% { opacity: .45; } }
 
 /* the line: the one bold element */
@@ -102,7 +103,7 @@ code, pre { font-family: var(--code); font-size: 13px; }
 .queue { font-size: 14px; color: var(--muted); margin: 8px 0 0; }
 .show-all { background: none; border: 0; padding: 6px 10px; color: var(--track); text-decoration: underline; cursor: pointer; font-size: 14px; }
 .swipe { display: none; margin: 4px 0 0; font-size: 13px; color: var(--muted); }
-.feed li { display: grid; grid-template-columns: 62px 1fr; gap: 8px; font-size: 14px; padding: 4px 0; border-bottom: 1px solid #2B3B3A; }
+.feed li { display: grid; grid-template-columns: 62px 1fr; gap: 8px; font-size: 14px; padding: 4px 0; border-bottom: 1px solid #1F2C42; }
 .feed time { color: var(--muted); font-variant-numeric: tabular-nums; }
 .empty { color: var(--muted); margin: 0; }
 .empty code { color: var(--text); }
@@ -137,21 +138,21 @@ form.handover button { justify-self: start; background: var(--track); color: var
 .filter { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); margin-bottom: 10px; }
 
 .steps { list-style: none; margin: 0; padding: 0; }
-.steps > li { display: grid; grid-template-columns: 44px 1fr; gap: 12px; padding: 12px 0; border-bottom: 1px solid #2B3B3A; }
+.steps > li { display: grid; grid-template-columns: 44px 1fr; gap: 12px; padding: 12px 0; border-bottom: 1px solid #1F2C42; }
 .steps .n { font: 600 20px var(--ui-narrow); color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
 .steps .why { margin: 0 0 6px; color: var(--muted); max-width: 76ch; }
 .steps .why.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .steps .more { background: none; border: 0; color: var(--track); padding: 0; cursor: pointer; font-size: 13px; text-decoration: underline; }
 .act { display: flex; align-items: center; gap: 9px; font-weight: 600; margin: 4px 0; }
 .act .res { font-weight: 400; color: var(--muted); }
-.blocked { margin: 6px 0 0; padding: 8px 12px; border-left: 3px solid var(--red); background: #33262A; max-width: 76ch; }
+.blocked { margin: 6px 0 0; padding: 8px 12px; border-left: 3px solid var(--red); background: #2A1A22; max-width: 76ch; }
 .blocked strong { color: var(--red); }
 .note { margin: 4px 0; color: var(--muted); }
 .note.good { color: var(--green); }
 .note.bad { color: var(--red); }
 details { margin: 6px 0; }
 details summary { cursor: pointer; color: var(--track); font-size: 14px; }
-pre { background: #18211F; border: 1px solid var(--rule); border-radius: 4px; padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; margin: 6px 0; max-width: 100%; }
+pre { background: #090E17; border: 1px solid var(--rule); border-radius: 4px; padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; margin: 6px 0; max-width: 100%; }
 .diff .add { color: var(--green); } .diff .del { color: var(--red); } .diff .hunk { color: var(--amber); }
 
 .doc { max-width: 78ch; margin-bottom: 26px; }
@@ -180,6 +181,7 @@ pre { background: #18211F; border: 1px solid var(--rule); border-radius: 4px; pa
   <div class="brand"><span class="lamp ok" aria-hidden="true"></span><h1>prOwl</h1></div>
   <p class="duty" id="duty"><span class="lamp" id="duty-lamp"></span><span id="duty-text">Connecting to the watcher…</span></p>
   <dl class="tonight" id="tonight" aria-label="Today so far"></dl>
+  <a class="walk" href="/walkthrough">Walkthrough</a>
   <button class="kill" id="stop" type="button">Stop everything</button>
 </header>
 <p class="banner" id="banner" role="alert" hidden></p>
@@ -395,7 +397,7 @@ function renderTop() {
   const t = todaysRuns();
   const items = [["Runs today", t.length], ["Fixes", t.filter(r => r.state === "fix_proposed").length],
     ["Reports", t.filter(r => (r.state || "").startsWith("report:")).length], ["Need you", t.filter(r => r.state === "escalated").length],
-    ["Spent", money(t.reduce((a, r) => a + (r.cost || 0), 0))]];
+    ["Spent", money(t.reduce((a, r) => a + (r.cost_usd || 0), 0))]];
   $("tonight").innerHTML = items.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
   const stop = $("stop");
   stop.disabled = !!S.killed; stop.textContent = S.killed ? "Stopped" : "Stop everything";
@@ -435,7 +437,7 @@ function renderRuns() {
   else list.innerHTML = shown.map(r => `<li><button type="button" data-id="${esc(r.id)}" aria-current="${r.id === selected}">
       <span class="lamp ${lampFor(r.state)}" aria-hidden="true"></span><span class="t">${esc(r.title)}</span>
       <span class="m"><span>${esc(TYPE[r.type] || r.type || "")}</span><span>${esc(OUTCOME[r.state] || r.state)}</span>
-      <span>${hhmm(r.started)}</span><span>${money(r.cost)}</span></span></button></li>`).join("")
+      <span>${hhmm(r.started)}</span><span>${money(r.cost_usd)}</span></span></button></li>`).join("")
     + (S.runs.length > 10 ? `<li><button class="show-all" type="button" id="show-all">${showAll ? "Show the latest 10" : `Show all ${S.runs.length} runs`}</button></li>` : "");
   const p = S.pending || [];
   $("queue").textContent = p.length ? `${p.length} in queue: ${p.map(e => (e.active ? "[running] " : "") + e.title).join("; ")}` : "";
@@ -622,9 +624,9 @@ function renderRun() {
   $("run-meta").innerHTML = `<span class="state"><span class="lamp ${lampFor(s.state)}" aria-hidden="true"></span>${esc(OUTCOME[s.state] || s.state)}</span>
     <span>${esc(TYPE[s.type] || s.type || "")}</span><span>${esc(s.repo || "")}</span><span>Started ${hhmm(s.started)}</span>
     <span>${esc(s.backend || "")} ${s.model ? "(" + esc(s.model) + ")" : ""}</span>`;
-  const sp = Math.min(100, 100 * (s.step || 0) / (s.max_steps || 30)), cp = Math.min(100, 100 * (s.cost || 0) / (s.max_cost || 1));
+  const sp = Math.min(100, 100 * (s.step || 0) / (s.max_steps || 30)), cp = Math.min(100, 100 * (s.cost_usd || 0) / (s.max_cost || 1));
   $("gauges").innerHTML = `<div class="gauge${sp > 75 ? " hot" : ""}" role="img" aria-label="${s.step} of ${s.max_steps} steps used">Steps ${s.step} of ${s.max_steps}<div class="bar-o"><div class="bar-i" style="width:${sp}%"></div></div></div>
-    <div class="gauge${cp > 75 ? " hot" : ""}" role="img" aria-label="${money(s.cost)} of ${money(s.max_cost)} spent">Spent ${money(s.cost)} of ${money(s.max_cost)}<div class="bar-o"><div class="bar-i" style="width:${cp}%"></div></div></div>`;
+    <div class="gauge${cp > 75 ? " hot" : ""}" role="img" aria-label="${money(s.cost_usd)} of ${money(s.max_cost)} spent">Spent ${money(s.cost_usd)} of ${money(s.max_cost)}<div class="bar-o"><div class="bar-i" style="width:${cp}%"></div></div></div>`;
   for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", b.dataset.tab === tab);
   const panel = $("panel");
   if (tab === "steps") panel.innerHTML = `<label class="filter"><input type="checkbox" id="only"${onlyProblems ? " checked" : ""}> Show only blocks, errors and stops</label>` + stepsHtml(detail.records);

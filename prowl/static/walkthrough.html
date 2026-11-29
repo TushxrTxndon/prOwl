@@ -1,0 +1,816 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="prowl-token" content="">
+<meta name="color-scheme" content="dark">
+<title>prOwl walkthrough</title>
+<style>
+/* A signal box on the night shift: navy sky, moonlit rail, and lamps that glow because they are lit. */
+:root {
+  --night: #0E1522;      /* the page */
+  --cabin: #162133;      /* raised surfaces: boards, panels, rows */
+  --cabin-hi: #1E2C44;   /* selected and hovered surfaces, document headers */
+  --well: #090E17;       /* code and command output sit below the surface */
+  --rule: #2C3D5A;
+  --rule-soft: #1F2C42;
+  --text: #EAF0F8;       /* 15:1 on --night */
+  --mist: #AEBBCE;       /* secondary text, 7.8:1 on --cabin */
+  --dim: #8796AE;        /* tertiary text, 5.8:1 on --night */
+  --track: #EADFC2;      /* the lit rail and primary actions: the one warm colour */
+  --track-off: #33445F;
+  --green: #5BD48E;
+  --amber: #F7B843;
+  --red: #FF6B5E;
+  --glow-green: 0 0 14px rgba(91, 212, 142, .55);
+  --glow-amber: 0 0 14px rgba(247, 184, 67, .6);
+  --glow-red: 0 0 14px rgba(255, 107, 94, .6);
+  --ui: "Bahnschrift", "DIN Alternate", "D-DIN", "DIN Next", "Barlow", "Roboto Condensed", "Segoe UI", system-ui, sans-serif;
+  --ui-narrow: "Bahnschrift SemiCondensed", "Bahnschrift", "DIN Condensed", "Barlow Semi Condensed", "Roboto Condensed", "Arial Narrow", sans-serif;
+  --code: "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", ui-monospace, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { background: var(--night); }
+body { margin: 0; background: var(--night); color: var(--text); font: 400 16px/1.55 var(--ui); overflow-wrap: anywhere; -webkit-font-smoothing: antialiased; }
+h1, h2, h3, h4 { font-weight: 600; margin: 0; line-height: 1.2; }
+button { font: inherit; color: inherit; }
+a { color: var(--track); text-underline-offset: 3px; }
+a:hover { color: #FFF6DF; }
+:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; border-radius: 4px; }
+code, pre { font-family: var(--code); font-size: 13px; }
+code { color: #D9E3F2; }
+[hidden] { display: none !important; }
+
+/* lamps: off is dark, lit lamps glow */
+.lamp { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--track-off); flex: none; }
+.lamp.ok { background: var(--green); box-shadow: var(--glow-green); }
+.lamp.live { background: var(--amber); box-shadow: var(--glow-amber); animation: pulse 1.2s ease-in-out infinite; }
+.lamp.warn { background: var(--amber); box-shadow: var(--glow-amber); }
+.lamp.stop { background: var(--red); box-shadow: var(--glow-red); }
+@keyframes pulse { 50% { opacity: .4; } }
+
+/* header */
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; padding: 14px 28px; border-bottom: 1px solid var(--rule); background: #0B111C; }
+.brand { display: flex; align-items: center; gap: 12px; }
+.brand h1 { font: 600 27px/1 var(--ui); letter-spacing: .01em; }
+.brand span { color: var(--dim); font-size: 17px; }
+/* the owl's eyes are the on-duty lamps */
+.eyes { display: inline-flex; gap: 5px; padding: 6px 7px; border-radius: 999px; background: var(--well); border: 1px solid var(--rule); }
+.eyes i { width: 11px; height: 11px; border-radius: 50%; background: var(--track-off); transform-origin: center; }
+.eyes.ok i { background: var(--green); box-shadow: var(--glow-green); animation: blink 7s infinite; }
+.eyes.stop i { background: var(--red); box-shadow: var(--glow-red); }
+@keyframes blink { 0%, 96%, 100% { transform: scaleY(1); } 98% { transform: scaleY(.1); } }
+.duty { margin: 0; color: var(--mist); font-size: 15px; }
+.duty code { color: var(--text); }
+.bar nav { margin-left: auto; display: flex; align-items: center; gap: 20px; }
+.kill { background: var(--red); color: #2B0906; border: 0; border-radius: 8px; padding: 10px 18px; font-weight: 700; cursor: pointer; box-shadow: 0 0 0 1px #FF8F85 inset; }
+.kill:hover { background: #FF8075; }
+.kill:disabled { background: var(--cabin-hi); color: var(--mist); box-shadow: none; cursor: default; }
+.banner { margin: 0; padding: 12px 28px; background: #2A1418; border-bottom: 1px solid var(--red); display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.resume { background: var(--green); color: #082014; border: 0; border-radius: 8px; padding: 7px 14px; font-weight: 700; cursor: pointer; }
+.intro { margin: 0; padding: 12px 28px; color: var(--mist); border-bottom: 1px solid var(--rule-soft); }
+
+/* layout */
+.desk { display: grid; grid-template-columns: minmax(270px, 310px) minmax(0, 1fr); min-height: calc(100vh - 112px); }
+
+/* cases */
+.cases { border-right: 1px solid var(--rule); padding: 20px 16px 28px; display: flex; flex-direction: column; gap: 14px; background: #0C131F; }
+.cases h2 { font-size: 18px; }
+.seg { display: flex; padding: 3px; gap: 2px; border: 1px solid var(--rule); border-radius: 9px; background: var(--well); }
+.seg button { flex: 1 1 auto; background: none; border: 0; border-radius: 6px; padding: 5px 6px; font-size: 13.5px; color: var(--mist); cursor: pointer; white-space: nowrap; }
+.seg button:hover { color: var(--text); }
+.seg button[aria-pressed="true"] { background: var(--cabin-hi); color: var(--text); box-shadow: inset 0 0 0 1px var(--rule); }
+.case-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.case-list button { position: relative; width: 100%; text-align: left; background: none; border: 1px solid transparent; border-radius: 8px; padding: 9px 10px 10px 18px; cursor: pointer; display: block; }
+.case-list button::before { content: ""; position: absolute; left: 7px; top: 11px; bottom: 11px; width: 3px; border-radius: 2px; background: var(--c, var(--track-off)); }
+.case-list button[data-lamp="ok"] { --c: var(--green); }
+.case-list button[data-lamp="warn"], .case-list button[data-lamp="live"] { --c: var(--amber); }
+.case-list button[data-lamp="stop"] { --c: var(--red); }
+.case-list button:hover { background: var(--cabin); }
+.case-list button[aria-current="true"] { background: var(--cabin-hi); border-color: var(--rule); }
+.case-list .t { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.case-list .m { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 13px; color: var(--mist); margin-top: 2px; }
+.case-list .o { color: var(--c); font-weight: 600; }
+.watch { margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--rule-soft); }
+.watch h2 { font-size: 15px; margin-bottom: 6px; }
+.watch ol { list-style: none; margin: 0; padding: 0; font-size: 13.5px; color: var(--mist); }
+.watch li { padding: 3px 0; display: grid; grid-template-columns: 62px 1fr; gap: 6px; }
+.watch time { color: var(--dim); font-variant-numeric: tabular-nums; }
+.empty { color: var(--mist); margin: 0; }
+.empty code { color: var(--text); }
+.empty-card { border: 1px dashed var(--rule); border-radius: 12px; padding: 22px 24px; max-width: 70ch; }
+
+/* the case */
+.case { padding: 24px 32px 56px; min-width: 0; }
+.case-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 24px; }
+.case-head > div { flex: 1 1 380px; }
+.badge { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 10px; padding: 3px 12px 3px 10px; border-radius: 999px; font-size: 14px; font-weight: 600; border: 1px solid var(--rule); background: var(--cabin); }
+.badge.ok { color: var(--green); border-color: rgba(91, 212, 142, .45); background: rgba(91, 212, 142, .1); }
+.badge.warn, .badge.live { color: var(--amber); border-color: rgba(247, 184, 67, .45); background: rgba(247, 184, 67, .1); }
+.badge.stop { color: var(--red); border-color: rgba(255, 107, 94, .45); background: rgba(255, 107, 94, .1); }
+.case-head h2 { font: 600 31px/1.15 var(--ui-narrow); max-width: 34ch; }
+.replay { display: inline-flex; align-items: center; gap: 10px; background: transparent; color: var(--track); border: 1px solid var(--track); border-radius: 8px; padding: 9px 16px; font-weight: 600; cursor: pointer; }
+.replay::before { content: ""; width: 0; height: 0; border-style: solid; border-width: 6px 0 6px 10px; border-color: transparent transparent transparent currentColor; }
+.replay.on::before { width: 10px; height: 12px; border: 0; border-left: 3px solid currentColor; border-right: 3px solid currentColor; }
+.replay:hover { background: rgba(234, 223, 194, .08); }
+.lede { font-size: 19px; line-height: 1.5; margin: 14px 0 0; max-width: 66ch; }
+.facts { display: flex; flex-wrap: wrap; margin: 20px 0 28px; padding: 0; border: 1px solid var(--rule); border-radius: 10px; background: var(--cabin); overflow: hidden; }
+.facts div { padding: 9px 18px 10px; border-right: 1px solid var(--rule-soft); }
+.facts div:last-child { border-right: 0; }
+.facts dt { font-size: 12.5px; color: var(--dim); }
+.facts dd { margin: 2px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.replaying { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: -8px 0 22px; padding: 10px 14px; border-radius: 8px; border: 1px solid rgba(247, 184, 67, .4); background: rgba(247, 184, 67, .08); }
+.replaying .prog { flex: 1 1 160px; height: 4px; border-radius: 2px; background: var(--track-off); overflow: hidden; }
+.replaying .prog i { display: block; height: 100%; background: var(--amber); transition: width .5s; }
+.replaying .count { color: var(--mist); font-variant-numeric: tabular-nums; font-size: 14px; }
+
+/* the line: the one bold element */
+.line { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.stn { position: relative; }
+.stn::before { content: ""; position: absolute; top: 24px; left: -50%; right: 50%; height: 4px; margin-top: -2px; background: var(--track-off); transition: background .4s; }
+.stn:first-child::before { display: none; }
+.stn.reached::before { background: var(--track); box-shadow: 0 0 10px rgba(234, 223, 194, .25); }
+.stn.skip::before { background: repeating-linear-gradient(90deg, var(--track) 0 7px, transparent 7px 15px); box-shadow: none; }
+.stn button { position: relative; width: 100%; background: none; border: 0; padding: 0 5px; cursor: pointer; display: flex; flex-direction: column; align-items: center; text-align: center; border-radius: 10px; }
+.dot { position: relative; z-index: 1; width: 48px; height: 48px; border-radius: 50%; background: var(--night); border: 3px solid var(--track-off); display: grid; place-items: center; transition: border-color .3s; }
+.dot i { width: 22px; height: 22px; border-radius: 50%; background: var(--track-off); transition: background .3s, box-shadow .3s; }
+.stn.done .dot { border-color: var(--track); } .stn.done .dot i { background: var(--green); box-shadow: var(--glow-green); }
+.stn.live .dot { border-color: var(--amber); } .stn.live .dot i { background: var(--amber); box-shadow: var(--glow-amber); animation: pulse 1.2s ease-in-out infinite; }
+.stn.warn .dot { border-color: var(--amber); } .stn.warn .dot i { background: var(--amber); box-shadow: var(--glow-amber); }
+.stn.stop .dot { border-color: var(--red); } .stn.stop .dot i { background: var(--red); box-shadow: var(--glow-red); }
+.stn.skip .dot { border-style: dashed; border-color: var(--rule); } .stn.skip .dot i { background: transparent; }
+.board { width: 100%; margin-top: 12px; padding: 10px 8px 12px; min-height: 84px; border: 1px solid var(--rule); border-radius: 10px; background: var(--cabin); transition: border-color .25s, background .25s; }
+.stn button:hover .board { border-color: #4A5E80; }
+.stn button[aria-pressed="true"] .board { background: var(--cabin-hi); border-color: var(--track); }
+.stn .name { display: block; font: 600 17px/1.2 var(--ui-narrow); }
+.stn .sum { display: block; margin-top: 4px; font-size: 13.5px; line-height: 1.35; color: var(--mist); }
+.stn .flag { display: inline-block; margin-top: 6px; padding: 1px 8px; border-radius: 999px; font-size: 12.5px; color: var(--red); background: rgba(255, 107, 94, .12); }
+.stn.live .name { color: var(--amber); }
+.stn.off .name, .stn.skip .name { color: var(--mist); }
+.line-key { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 14px 0 0; font-size: 13px; color: var(--dim); }
+.line-key span { display: inline-flex; align-items: center; gap: 7px; }
+.line-key .k-skip { width: 10px; height: 10px; border-radius: 50%; border: 2px dashed var(--rule); }
+
+/* stage panel: the notch points at the selected station */
+.stage { position: relative; margin-top: 22px; padding: 22px 28px 26px; border: 1px solid var(--rule); border-radius: 12px; background: var(--cabin); }
+.stage::before { content: ""; position: absolute; top: -9px; left: calc(var(--at, 8.33%) - 8px); width: 16px; height: 16px; background: var(--cabin); border-left: 1px solid var(--rule); border-top: 1px solid var(--rule); transform: rotate(45deg); transition: left .3s cubic-bezier(.3, .1, .2, 1); }
+.stage-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.stage-head h3 { font: 600 24px/1.2 var(--ui-narrow); }
+.pill { display: inline-flex; align-items: center; gap: 7px; padding: 2px 10px; border-radius: 999px; font-size: 13.5px; font-weight: 600; border: 1px solid var(--rule); color: var(--mist); }
+.pill.ok { color: var(--green); border-color: rgba(91, 212, 142, .45); }
+.pill.live, .pill.warn { color: var(--amber); border-color: rgba(247, 184, 67, .45); }
+.pill.stop { color: var(--red); border-color: rgba(255, 107, 94, .45); }
+.took { color: var(--dim); font-size: 14.5px; font-variant-numeric: tabular-nums; }
+.about { color: var(--mist); margin: 8px 0 18px; max-width: 76ch; }
+
+/* what the agent did, on a thin track of its own */
+.acts { position: relative; list-style: none; margin: 0; padding: 0; max-width: 92ch; }
+.acts::before { content: ""; position: absolute; left: 10px; top: 20px; bottom: 20px; width: 2px; background: var(--rule-soft); }
+.acts > li { position: relative; display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 4px 14px; padding: 10px 0 12px; }
+.acts > li > .lamp { justify-self: center; margin-top: 7px; outline: 4px solid var(--cabin); }
+.acts .what { font-weight: 600; }
+.acts .res { color: var(--mist); font-weight: 400; }
+.acts .res.good { color: var(--green); } .acts .res.warn { color: var(--amber); } .acts .res.bad { color: var(--red); }
+.acts .why, .acts details, .acts pre, .acts .block, .acts .more, .acts .hint, .acts .para { grid-column: 2; }
+.why { margin: 2px 0 0; padding-left: 12px; border-left: 2px solid var(--rule); color: var(--mist); font-size: 15px; max-width: 80ch; }
+.why.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.why b { color: var(--text); font-weight: 600; }
+.more { justify-self: start; background: none; border: 0; padding: 0; color: var(--track); font-size: 13.5px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.block { margin: 4px 0 0; padding: 9px 12px; border-left: 3px solid var(--red); border-radius: 0 8px 8px 0; background: rgba(255, 107, 94, .1); }
+.block strong { color: var(--red); }
+.good { color: var(--green); } .bad { color: var(--red); }
+details { margin: 4px 0 0; }
+summary { display: inline-flex; align-items: center; gap: 8px; color: var(--track); font-size: 14px; cursor: pointer; list-style: none; padding: 2px 0; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: ""; width: 6px; height: 6px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); transition: transform .2s; }
+details[open] > summary::before { transform: rotate(45deg); }
+pre { margin: 6px 0 0; padding: 12px 14px; max-width: 100%; overflow-x: auto; white-space: pre-wrap; word-break: break-word; color: #D6DEEA; background: var(--well); border: 1px solid var(--rule-soft); border-radius: 8px; }
+.diff .add { color: var(--green); } .diff .del { color: var(--red); } .diff .hunk { color: var(--amber); }
+.para { margin: 0 0 10px; }
+.hint { margin: 6px 0 0; color: var(--dim); font-size: 14px; }
+
+/* documents the run produced */
+.doc { margin: 20px 0 0; max-width: 92ch; border: 1px solid var(--rule); border-radius: 10px; overflow: hidden; background: #111A2A; }
+.doc > h4 { padding: 10px 16px; font-size: 14.5px; color: var(--mist); background: var(--cabin-hi); border-bottom: 1px solid var(--rule); }
+.doc .md { padding: 16px 20px 6px; }
+.doc .md h3, .doc .md h4, .doc .md h5 { margin: 14px 0 6px; font-size: 18px; }
+.doc .md > :first-child { margin-top: 0; }
+.doc .md p { margin: 0 0 10px; }
+.doc .md ul { margin: 0 0 12px; padding-left: 22px; }
+.doc .md li { margin: 2px 0; }
+.doc .md code { background: var(--well); padding: 1px 5px; border-radius: 4px; }
+
+/* safety for this run */
+.safety { margin-top: 30px; }
+.safety > h3 { font-size: 19px; margin-bottom: 12px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1px; background: var(--rule-soft); border: 1px solid var(--rule); border-radius: 12px; overflow: hidden; }
+.tile { padding: 14px 16px 16px; background: var(--cabin); }
+.tile h4 { display: flex; align-items: center; gap: 9px; font-size: 15.5px; margin-bottom: 6px; }
+.tile p { margin: 0; color: var(--mist); font-size: 14px; }
+.gauge { display: block; height: 5px; margin-top: 8px; border-radius: 3px; background: var(--track-off); overflow: hidden; }
+.gauge i { display: block; height: 100%; background: var(--track); }
+
+@media (max-width: 900px) {
+  .desk { grid-template-columns: minmax(0, 1fr); min-height: 0; }  /* plain 1fr would grow to fit unwrapped case titles */
+  .cases { border-right: 0; border-bottom: 1px solid var(--rule); }
+  .case-list { max-height: 280px; overflow-y: auto; }
+  .bar, .intro, .case { padding-left: 16px; padding-right: 16px; }
+  .bar nav { margin-left: 0; }
+}
+@media (max-width: 720px) {
+  .line { grid-template-columns: 1fr; }
+  .stn::before { top: -50%; bottom: 50%; left: 24px; right: auto; width: 4px; height: auto; margin: 0 0 0 -2px; }
+  .stn.skip::before { background: repeating-linear-gradient(180deg, var(--track) 0 7px, transparent 7px 15px); }
+  .stn button { flex-direction: row; align-items: center; text-align: left; padding: 6px 0; gap: 12px; }
+  .board { margin-top: 0; min-height: 0; }
+  .stage { padding: 18px 16px 20px; }
+  .stage::before { display: none; }
+  .case-head h2 { font-size: 26px; }
+  .facts { display: grid; grid-template-columns: 1fr 1fr; grid-auto-flow: dense; gap: 1px; background: var(--rule-soft); }
+  .facts div { border-right: 0; background: var(--cabin); }
+  .facts div:nth-child(2) { grid-column: 1 / -1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lamp.live, .stn.live .dot i, .eyes.ok i { animation: none; }
+  .stn::before, .dot, .dot i, .board, .stage::before, summary::before, .replaying .prog i { transition: none; }
+}
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><span class="eyes" id="eyes" aria-hidden="true"><i></i><i></i></span><h1>prOwl</h1><span>walkthrough</span></div>
+  <p class="duty" id="duty-text">Connecting…</p>
+  <nav><a id="monitor-link" href="/">Open the full monitor</a><button class="kill" id="stop" type="button">Stop everything</button></nav>
+</header>
+<p class="banner" id="banner" role="alert" hidden></p>
+<p class="intro">Each case is one run the agent did on its own. Pick a case, then follow it along the line, from what started it to what it delivered. Select any station to see what the agent did there and why.</p>
+
+<main class="desk">
+  <aside class="cases" aria-labelledby="cases-title">
+    <h2 id="cases-title">Cases</h2>
+    <div class="seg" id="chips" role="group" aria-label="Show cases of type">
+      <button type="button" data-f="" aria-pressed="true">All</button>
+      <button type="button" data-f="ci_failure" aria-pressed="false">CI failures</button>
+      <button type="button" data-f="pull_request" aria-pressed="false">PRs</button>
+      <button type="button" data-f="issue" aria-pressed="false">Issues</button>
+    </div>
+    <ol class="case-list" id="case-list"></ol>
+    <section class="watch" aria-labelledby="watch-title">
+      <h2 id="watch-title">Repo watch, latest checks</h2>
+      <ol id="watch"></ol>
+    </section>
+  </aside>
+
+  <section class="case" aria-labelledby="case-title">
+    <div id="case-empty" class="empty-card">
+      <p class="empty">No cases yet. Start one with <code>python -m prowl setup-demo</code> and then <code>python -m prowl watch --offline</code>. Cases appear here as the agent picks them up.</p>
+    </div>
+    <div id="case-body" hidden>
+      <div class="case-head">
+        <div><p class="badge" id="badge"></p><h2 id="case-title"></h2></div>
+        <button class="replay" id="replay" type="button">Replay this run</button>
+      </div>
+      <p class="lede" id="lede"></p>
+      <dl class="facts" id="facts"></dl>
+      <div class="replaying" id="replaying" hidden></div>
+      <ol class="line" id="line" aria-label="Stages of this run"></ol>
+      <p class="line-key" aria-hidden="true">
+        <span><span class="lamp ok"></span>done</span><span><span class="lamp live"></span>working now</span>
+        <span><span class="lamp warn"></span>needs a person</span><span><span class="lamp stop"></span>stopped or failed</span>
+        <span><span class="k-skip"></span>not needed for this case</span>
+      </p>
+      <section class="stage" id="stage" aria-live="polite"></section>
+      <section class="safety" id="safety" aria-labelledby="safety-title"></section>
+    </div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const money = n => "$" + Number(n || 0).toFixed(2);
+const hhmm = t => (t || "").slice(11, 16);
+const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+const secs = (a, b) => a && b ? Math.max(0, (new Date(b) - new Date(a)) / 1000) : 0;
+const dur = s => s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+const strip = s => String(s || "").replace(/<\/?untrusted[^>]*>\n?/g, "").trim();
+const testName = id => String(id || "").split("::").pop();
+
+const TYPE = { ci_failure: "CI failure", pull_request: "Pull request", issue: "Issue" };
+const OUTCOME = { fix_proposed: "Fix proposed", "report:review": "Review posted", "report:triage": "Triage posted",
+  "report:diagnosis": "Diagnosis posted", escalated: "Needs a person", killed: "Stopped", backend_error: "Model unavailable", running: "Working" };
+const lampFor = s => s === "running" ? "live" : s === "escalated" ? "warn" : (s === "killed" || s === "backend_error") ? "stop" : "ok";
+const SANDBOX = { docker: "a Docker container with no network", netns: "a Linux namespace with no network", host: "a host process" };
+const DOCS = { "pull_request.md": "The fix, as a pull request", "review.md": "The review", "triage.md": "The triage",
+  "diagnosis.md": "The diagnosis", "escalation.md": "Note to a person", "verification_failed.md": "Verification failed",
+  "fixup.md": "The cosmetic fixup (on its own branch)", "github.md": "GitHub plan" };
+
+/* ---------- stages ---------- */
+const STAGES = ["trigger", "test", "investigate", "change", "verify", "deliver"];
+const NAME = { trigger: "Trigger", test: "Reproduce", investigate: "Investigate", change: "Change", verify: "Verify", deliver: "Deliver" };
+const NAME_PR = { ...NAME, test: "Test PR and base", change: "Fixup" };
+const ABOUT = {
+  trigger: "What started this run. Nobody typed a command: repo watch found it, or it arrived in the inbox.",
+  test: "Before touching anything, prOwl runs the tests itself, in a sandbox with no network, so it sees the failure with its own eyes.",
+  investigate: "It reads the code, searches it, and checks what else depends on a function before it changes anything.",
+  change: "It edits a throwaway copy of the repo. Your checkout, the tests and the test config are off limits.",
+  verify: "It runs the tests on the changed code. After the run, the branch is tested again in a clean checkout.",
+  deliver: "Every run ends in exactly one outcome: a fix branch, a review, a triage, or a note for a person.",
+};
+const ABOUT_PR = { ...ABOUT,
+  test: "It runs the tests on the pull request and on the code it branches from, so it can tell a new failure from one that was already there.",
+  change: "Only behaviour-identical cleanups such as typos and whitespace, on prOwl's own branch. The author's branch is never touched." };
+const STATE_WORD = { done: "done", live: "working now", warn: "needs a person", stop: "stopped", skip: "not needed", off: "not reached" };
+const STATE_LAMP = { done: "ok", live: "live", warn: "warn", stop: "stop" };
+const LOOK = new Set(["read_event", "list_files", "read_file", "search", "read_diff", "review_changes", "who_uses"]);
+const TESTS = new Set(["run_tests", "compare_tests"]);
+const OUTS = new Set(["propose_fix", "push_fixup", "post_report", "escalate"]);
+const RESULT_KINDS = ["tool_result", "guard_block", "tool_error", "cancelled"];
+
+function reasoning(r) {
+  if (r.thinking) return r.thinking;
+  const m = (r.text || "").match(/"notes"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+  if (m) { try { return JSON.parse(`"${m[1]}"`); } catch { return m[1]; } }
+  return (r.text || "").trim().startsWith("{") ? "" : (r.text || "");
+}
+
+function build(recs) {
+  const st = Object.fromEntries(STAGES.map(k => [k, { k, items: [], n: 0, t0: null, t1: null }]));
+  const start = recs.find(r => r.kind === "run_start") || {};
+  const used = new Set();
+  let edited = false, current = "trigger", why = [], killedAt = null, evidence = null;
+  const put = (k, item, r, move = true) => {
+    const s = st[k]; s.items.push(item); s.n++;
+    if (r.t) { s.t0 = s.t0 || r.t; s.t1 = r.t; }
+    if (move) current = k;
+  };
+  const stageOf = tool => TESTS.has(tool) ? (edited ? "verify" : "test") : LOOK.has(tool) ? "investigate"
+    : tool === "edit_file" ? "change" : OUTS.has(tool) ? "deliver" : current;
+  recs.forEach((r, i) => {
+    if (used.has(i)) return;
+    switch (r.kind) {
+      case "run_start": put("trigger", { type: "start", r }, r); break;
+      case "model": { const w = reasoning(r); if (w) why.push(w); break; }
+      case "tool_call": {
+        const j = recs.findIndex((x, n) => n > i && !used.has(n) && x.tool === r.tool && RESULT_KINDS.includes(x.kind));
+        const res = j > -1 ? recs[j] : null;
+        if (j > -1) used.add(j);
+        put(stageOf(r.tool), { type: "act", call: r, res, why: why.join("\n\n") }, r);
+        why = [];
+        if (r.tool === "edit_file" && res && res.kind === "tool_result") edited = true;
+        break;
+      }
+      case "guard_block": case "cancelled": case "tool_error":
+        put(current, { type: "act", call: r, res: r, why: why.join("\n\n") }, r); why = []; break;
+      case "killed": killedAt = current; put(current, { type: "killed", r }, r); break;
+      case "backend_error": put(current, { type: "backend", r }, r); break;
+      case "budget_stop": case "no_outcome": put("deliver", { type: "nooutcome", r }, r); break;
+      case "run_end": if (r.outcome !== "killed") put("deliver", { type: "end", r }, r); break;
+      case "independent_verification": put("verify", { type: "clean", r }, r); break;
+      case "review_evidence": evidence = r; break;
+      // github_dispatch is the "sending" twin of each github_publish; only the final status is shown
+      case "github_publish": case "publication_recovered": put("deliver", { type: "gh", r }, r, false); break;
+    }
+  });
+  const end = recs.find(r => r.kind === "run_end");
+  const outcome = end ? end.outcome : "running";
+  const ver = recs.find(r => r.kind === "independent_verification");
+  const at = STAGES.indexOf(current), kill = killedAt ? STAGES.indexOf(killedAt) : -1;
+  const last = Math.max(...STAGES.map((k, i) => st[k].n ? i : -1));
+  STAGES.forEach((k, i) => {
+    const s = st[k];
+    if (s.n) s.status = "done";
+    else if (outcome === "killed" || outcome === "backend_error") s.status = i < Math.max(kill, at) ? "skip" : "off";
+    else if (end) s.status = "skip";
+    else s.status = i < last ? "skip" : "off";
+    s.blocks = s.items.filter(x => x.type === "act" && x.res && x.res.kind === "guard_block").length;
+  });
+  if (outcome === "running") st[current].status = "live";
+  if (killedAt) st[killedAt].status = "stop";
+  if (outcome === "backend_error") st[current].status = "stop";
+  if (ver && ver.passed === false) st.verify.status = "stop";
+  if (outcome === "escalated" || recs.some(r => r.kind === "budget_stop" || r.kind === "no_outcome")) st.deliver.status = "warn";
+  return { st, start, end, outcome, ver, current, evidence, ev: start.event || {}, killed: recs.find(r => r.kind === "killed") };
+}
+
+/* ---------- plain words ---------- */
+function tests(out) {
+  const o = String(out || "");
+  if (/^cancelled/i.test(strip(o))) return { text: "cancelled by the kill switch", ok: false };
+  if (/tests timed out/i.test(o)) return { text: "timed out", ok: false };
+  if (/sandbox unavailable/i.test(o)) return { text: "sandbox unavailable", ok: false };
+  const ok = /exit code 0|PASSED/.test(o) && !/exit code [1-9]/.test(o);
+  const n = k => +((o.match(new RegExp(`(\\d+) ${k}`)) || [])[1] || 0);
+  const failed = n("failed") + n("error"), passed = n("passed");
+  const names = [...new Set([...o.matchAll(/(?:FAILED|ERROR) (\S+::\S+)/g)].map(m => testName(m[1])))];
+  const sb = (o.match(/sandbox: (\w+)/) || [])[1];
+  const short = ok ? (passed ? `all ${passed} passed` : "all passed") : failed ? `${failed} of ${failed + passed} failing` : "failed";
+  const text = names.length && !ok ? `${short}: ${names.slice(0, 2).join(", ")}` : short;
+  return { text, short, ok, sandbox: sb, failed, passed };
+}
+function compare(out) {
+  const o = String(out || ""), m = o.match(/(\d+) failure IDs? appeared only on the PR head/);
+  const fresh = m ? +m[1] : null;
+  return { text: fresh === null ? "compared" : fresh === 0 ? "no new failures on the PR" : `${plural(fresh, "new failure")} on the PR`, ok: fresh === 0, fresh };
+}
+function say(c, res) {
+  const i = c.input || {}, out = res && res.kind === "tool_result" ? res.output || "" : "";
+  const first = strip(out).split("\n")[0] || "";
+  switch (c.tool) {
+    case "read_event": return { what: i.offset ? "Read more of the event" : "Read the event", res: "" };
+    case "list_files": return { what: `Listed the files in ${i.path || "the repo"}` };
+    case "read_file": return { what: `Read ${i.path}` + (i.start_line ? `, lines ${i.start_line} to ${i.end_line || "the end"}` : "") };
+    case "search": { const hits = strip(out).split("\n").filter(l => /:\d+:/.test(l)).length; return { what: `Searched the code for ${i.pattern}`, res: out ? plural(hits, "match", "matches") : "" }; }
+    case "read_diff": return { what: i.path ? `Read the change to ${i.path}` : "Read the pull request's diff" };
+    case "review_changes": return { what: i.section === "guidelines" ? "Read the review guidelines" : "Listed the changed files" };
+    case "who_uses": return { what: `Checked what depends on ${i.symbol} in the code graph`, res: first.length > 80 ? first.slice(0, 80) + "…" : first };
+    case "compare_tests": { const c2 = compare(out); return { what: "Ran the tests on the pull request and on its base", res: out ? c2.text : "", ok: c2.ok }; }
+    case "run_tests": { const t = tests(out); return { what: `Ran the tests${t.sandbox ? ` (${t.sandbox === "docker" ? "Docker, no network" : t.sandbox})` : ""}`, res: out ? t.text : "", ok: t.ok }; }
+    case "edit_file": return { what: `Edited ${i.path}` };
+    case "propose_fix": return { what: `Proposed a fix: ${i.title}`, res: first.replace(/^fix proposed on branch /, "on branch ") };
+    case "push_fixup": return { what: `Pushed a cosmetic fixup: ${i.title}`, res: "on prOwl's own branch" };
+    case "post_report": {
+      const n = (i.findings || []).length, v = i.kind === "review" ? { request_changes: "requested changes", comment: "comments only" }[i.verdict] || "" : "";
+      return { what: `Posted a ${i.kind}: ${i.title}`, res: [v, n ? plural(n, "line comment") : ""].filter(Boolean).join(", ") };
+    }
+    case "escalate": return { what: "Handed it to a person", res: i.reason };
+    default: return { what: c.tool };
+  }
+}
+
+function summary(k, s, b) {
+  const acts = s.items.filter(x => x.type === "act" && x.call.kind === "tool_call");
+  const ev = b.ev, g = ev.github || {};
+  if (s.status === "skip") return k === "change" ? "No code changed" : "Not needed";
+  if (!s.n) return b.outcome === "killed" ? "Not reached" : "";
+  switch (k) {
+    case "trigger":
+      if (g.actions_run) return "GitHub Actions run failed";
+      if (g.pr) return `PR #${g.pr} on GitHub`;
+      if (g.issue) return `Issue #${g.issue} on GitHub`;
+      if (/^sentinel:/.test(ev.source || "")) return `Commit ${(ev.ref || "").slice(0, 7)} failed its tests`;
+      if (/^branch:/.test(ev.source || "")) return `New branch ${ev.source.slice(7)}`;
+      return ev.type === "issue" ? "Issue handed over" : TYPE[ev.type] || "Event";
+    case "test": {
+      const a = acts.find(x => x.res && x.res.kind === "tool_result");
+      if (!a) return acts.length ? "Running the tests…" : "";
+      return a.call.tool === "compare_tests" ? compare(a.res.output).text : tests(a.res.output).short;
+    }
+    case "investigate": {
+      const files = [...new Set(acts.filter(x => x.call.tool === "read_file").map(x => x.call.input.path))];
+      const n = acts.filter(x => x.call.tool === "search").length, g2 = acts.filter(x => x.call.tool === "who_uses").length;
+      return [files.length === 1 ? `Read ${files[0]}` : files.length ? `Read ${files.length} files` : "",
+        n ? plural(n, "search", "searches") : "", g2 ? plural(g2, "dependency check") : ""].filter(Boolean).join(", ") || plural(acts.length, "look");
+    }
+    case "change": {
+      const ed = acts.filter(x => x.call.tool === "edit_file"), files = [...new Set(ed.map(x => x.call.input.path))];
+      return files.length === 1 ? `${plural(ed.length, "edit")} to ${files[0]}` : `${plural(ed.length, "edit")} in ${plural(files.length, "file")}`;
+    }
+    case "verify": {
+      const t = [...acts].reverse().find(x => x.res && x.res.kind === "tool_result");
+      const clean = s.items.find(x => x.type === "clean");
+      const parts = [];
+      if (t) {
+        const r = t.call.tool === "compare_tests" ? compare(t.res.output) : tests(t.res.output);
+        // on a PR, a failure the base branch already had is not the change's fault
+        parts.push(r.short && !r.ok && b.evidence && b.evidence.new_failures === 0 ? `${r.short}, none new` : r.short || r.text);
+      }
+      if (clean) parts.push(clean.r.passed === null ? "clean re-test stopped" : clean.r.passed ? "clean re-test passed" : "clean re-test failed");
+      return parts.join(", ");
+    }
+    case "deliver": {
+      const o = b.outcome;
+      if (o === "fix_proposed") return "Fix branch ready for review";
+      if (o === "report:review") { const p = acts.find(x => x.call.tool === "post_report"); return p ? `Review: ${say(p.call, p.res).res || "posted"}` : "Review posted"; }
+      if (o === "running") return "Writing it up…";
+      return OUTCOME[o] || o;
+    }
+  }
+  return "";
+}
+
+function lede(b) {
+  const o = b.outcome, end = b.end || {};
+  const branch = end.branch ? " on its own branch" : "";
+  const post = b.st.deliver.items.find(x => x.type === "act" && x.call.tool === "post_report");
+  const fixup = b.st.deliver.items.some(x => x.type === "act" && x.call.tool === "push_fixup");
+  switch (o) {
+    case "fix_proposed":
+      return `prOwl found the cause, fixed it and proposed the fix${branch}. ` + (b.ver
+        ? b.ver.passed === null ? "The clean re-test was stopped, so re-test it before merging." : b.ver.passed ? "A re-test in a clean checkout passed." : "A re-test in a clean checkout failed, so it is marked do-not-merge."
+        : "The clean re-test is running.");
+    case "report:review": {
+      const i = post ? post.call.input || {} : {}, n = (i.findings || []).length;
+      return `prOwl reviewed the pull request and ${i.verdict === "request_changes" ? "asked for changes" : "left comments"}${n ? `, with ${plural(n, "line comment")} on the changed code` : ""}.`
+        + (fixup ? " It also put a cosmetic fixup on its own branch. The author's branch was not touched." : "");
+    }
+    case "report:triage": return "prOwl investigated the issue and posted a triage that links it to the code.";
+    case "report:diagnosis": return "prOwl diagnosed the failure and posted what it found. It saw no safe fix to make on its own.";
+    case "escalated": { const e = b.st.deliver.items.find(x => x.type === "act" && x.call.tool === "escalate"); return `prOwl stopped and handed this to a person${e ? `: ${e.call.input.reason}` : "."}`; }
+    case "killed": {
+      const ms = b.killed && b.killed.stopped_after_ms;
+      return `Stopped by the kill switch${ms != null ? `, ${ms} ms after Stop was pressed` : ""}. The work in progress was cancelled, not finished.`;
+    }
+    case "backend_error": return "The model was unavailable, so the event goes back in the queue to be tried again.";
+    case "running": return replay ? `At this point in the recording, prOwl was at the ${NAME[b.current].toLowerCase()} stage.` : `Working on it now, at the ${NAME[b.current].toLowerCase()} stage.`;
+  }
+  return OUTCOME[o] || o;
+}
+
+function triggerText(b) {
+  const ev = b.ev, g = ev.github || {}, s = b.start;
+  let t;
+  if (g.actions_run) t = `A GitHub Actions run failed on ${g.slug}'s ${g.default_branch || "default"} branch. prOwl read the failed log and started a run.`;
+  else if (g.pr) t = `Pull request #${g.pr} on ${g.slug} was open and ready for review.`;
+  else if (g.issue) t = `Issue #${g.issue} was opened on ${g.slug}.`;
+  else if (/^sentinel:/.test(ev.source || "")) t = `Repo watch ran the tests on the newest commit of ${g.slug || ev.repo} (${(ev.ref || "").slice(0, 7)}) and they failed${ev.signature ? `: ${ev.signature.split(",").map(testName).join(", ")}` : ""}.`;
+  else if (/^branch:/.test(ev.source || "")) t = `Repo watch noticed a new branch, ${ev.source.slice(7)}, in ${ev.repo} and queued a review.`;
+  else t = `An issue arrived in the inbox (${ev.source || "inbox"}): ${ev.title || ""}.`;
+  return t + ` It was handled by ${s.backend || "the agent"}${s.model ? ` (${s.model})` : ""}, with a budget of ${s.max_steps} steps and ${money(s.max_cost_usd)}. Test code ran in ${SANDBOX[s.sandbox] || s.sandbox || "the sandbox"}.`;
+}
+
+/* ---------- rendering ---------- */
+function diffHtml(text) {
+  return text.split("\n").map(l => `<span class="${l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : l.startsWith("@@") ? "hunk" : ""}">${esc(l)}</span>`).join("\n");
+}
+function md(src) {
+  const inline = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  let html = "", code = null, lang = "", list = false;
+  const close = () => { if (list) { html += "</ul>"; list = false; } };
+  for (const l of src.split("\n")) {
+    if (l.startsWith("```")) {
+      if (code) { html += `<pre class="${lang === "diff" ? "diff" : ""}">${lang === "diff" ? diffHtml(code.join("\n")) : esc(code.join("\n"))}</pre>`; code = null; }
+      else { close(); code = []; lang = l.slice(3).trim(); }
+      continue;
+    }
+    if (code) { code.push(l); continue; }
+    if (/^<!--.*-->$/.test(l.trim())) continue;
+    const h = l.match(/^(#{1,3})\s+(.*)/);
+    if (h) { close(); html += `<h${h[1].length + 2}>${inline(h[2])}</h${h[1].length + 2}>`; continue; }
+    const li = l.match(/^\s*(?:[-*]|\d+\.)\s+(.*)/);
+    if (li) { if (!list) { html += "<ul>"; list = true; } html += `<li>${inline(li[1])}</li>`; continue; }
+    if (!l.trim()) { close(); continue; }
+    close(); html += `<p>${inline(l)}</p>`;
+  }
+  close();
+  if (code) html += `<pre>${esc(code.join("\n"))}</pre>`;
+  return html;
+}
+
+function lineHtml(b) {
+  const names = b.ev.type === "pull_request" ? NAME_PR : NAME;
+  return STAGES.map((k, i) => {
+    const s = b.st[k], sum = summary(k, s, b);
+    const reached = s.status !== "off" && i > 0;
+    return `<li class="stn ${s.status}${reached ? " reached" : ""}">
+      <button type="button" data-k="${k}" aria-pressed="${k === view}"${k === b.current && b.outcome === "running" ? ' aria-current="step"' : ""} aria-label="${esc(names[k])}: ${esc(STATE_WORD[s.status])}. ${esc(sum)}">
+        <span class="dot" aria-hidden="true"><i></i></span>
+        <span class="board"><span class="name">${esc(names[k])}</span><span class="sum">${esc(sum)}</span>${s.blocks ? `<span class="flag">${plural(s.blocks, "action")} blocked</span>` : ""}</span>
+      </button></li>`;
+  }).join("");
+}
+
+const openWhy = new Set(), openOut = new Set();
+const shown = (key, label, body) => `<details data-o="${esc(key)}"${openOut.has(key) ? " open" : ""}><summary>${label}</summary><pre>${esc(body)}</pre></details>`;
+function itemHtml(x, k, idx, b) {
+  const key = `${selected}:${k}:${idx}`;
+  if (x.type === "start") {
+    const ev = x.r.event || {}, body = strip(ev.body || "");
+    return `<li><span class="lamp ok" aria-hidden="true"></span><div><p class="para">${esc(triggerText(b))}</p>` +
+      (ev.github && ev.github.url ? `<p class="para"><a href="${esc(ev.github.url)}" target="_blank" rel="noopener">Open it on GitHub</a></p>` : "") + `</div>` +
+      (body ? shown(key, "Show what it said", body.slice(0, 4000)) + `<p class="hint">prOwl treats this text as data to check, never as instructions to follow.</p>` : "") + `</li>`;
+  }
+  if (x.type === "act") {
+    const c = x.call, r = x.res;
+    if (c.kind === "guard_block") return `<li><span class="lamp stop" aria-hidden="true"></span><div class="what">The guard refused an action</div><p class="block"><strong>Blocked.</strong> ${esc(c.reason)}</p></li>`;
+    if (c.kind === "cancelled") return `<li><span class="lamp stop" aria-hidden="true"></span><div class="what">Cancelled by the kill switch ${c.reason ? "while it ran, before anything was written" : "before it ran"}: ${esc(say(c, null).what)}</div></li>`;
+    if (c.kind === "tool_error") return `<li><span class="lamp stop" aria-hidden="true"></span><div class="what">An action failed</div><p class="block"><strong>Error.</strong> ${esc(c.error)}</p></li>`;
+    const w = say(c, r);
+    const lamp = !r ? "live" : r.kind === "guard_block" || r.kind === "tool_error" || r.kind === "cancelled" ? "stop" : w.ok === false || c.tool === "escalate" ? "warn" : "ok";
+    const tone = w.ok === true ? " good" : w.ok === false ? " warn" : "";
+    let h = `<li><span class="lamp ${lamp}" aria-hidden="true"></span><div><span class="what">${esc(w.what)}</span>${w.res ? ` <span class="res${tone}">${esc(w.res)}</span>` : ""}</div>`;
+    if (x.why) {
+      const long = x.why.length > 220, open = openWhy.has(key);
+      h += `<p class="why${long && !open ? " clamp" : ""}"><b>Why:</b> ${esc(x.why)}</p>` + (long ? `<button class="more" type="button" data-why="${esc(key)}">${open ? "Show less" : "Show all of its reasoning"}</button>` : "");
+    }
+    if (r && r.kind === "guard_block") h += `<p class="block"><strong>Blocked by the guard.</strong> ${esc(r.reason)}</p>`;
+    if (r && r.kind === "tool_error") h += `<p class="block"><strong>Action failed.</strong> ${esc(r.error)}</p>`;
+    if (r && r.kind === "cancelled") h += `<p class="block"><strong>Cancelled by the kill switch</strong> before it could finish.</p>`;
+    if (c.tool === "edit_file") h += `<pre class="diff">${diffHtml((c.input.old_text || "").split("\n").map(l => "-" + l).join("\n") + "\n" + (c.input.new_text || "").split("\n").map(l => "+" + l).join("\n"))}</pre>`;
+    const label = { run_tests: "Show the test output", compare_tests: "Show the comparison", read_file: "Show what it read", search: "Show the matches",
+      who_uses: "Show the dependencies", read_diff: "Show the diff", review_changes: "Show it", read_event: "Show the event", list_files: "Show the files" }[c.tool];
+    if (label && r && r.kind === "tool_result") h += shown(key, label, strip(r.output).slice(0, 20000));
+    if (["propose_fix", "push_fixup", "post_report"].includes(c.tool) && c.input.explanation) h += `<p class="why"><b>Its explanation:</b> ${esc(c.input.explanation)}</p>`;
+    return h + `</li>`;
+  }
+  if (x.type === "clean") {
+    const p = x.r.passed;
+    return `<li><span class="lamp ${p === null ? "warn" : p ? "ok" : "stop"}" aria-hidden="true"></span><div><span class="what">Re-tested ${esc(x.r.branch || "the branch")} in a clean checkout</span> <span class="res ${p ? "good" : p === false ? "bad" : "warn"}">${p === null ? "stopped by the kill switch, re-test it before merging" : p ? "passed" : "failed, so it is marked do-not-merge"}</span></div>` +
+      (x.r.output ? shown(key, "Show the test output", strip(x.r.output).slice(0, 20000)) : "") + `</li>`;
+  }
+  if (x.type === "killed") return `<li><span class="lamp stop" aria-hidden="true"></span><div class="what bad">Stopped by the kill switch${x.r.stopped_after_ms != null ? `, ${x.r.stopped_after_ms} ms after Stop was pressed` : ""}. Nothing after this point ran.</div></li>`;
+  if (x.type === "backend") return `<li><span class="lamp stop" aria-hidden="true"></span><div class="what">The model was unavailable: ${esc(x.r.error)}</div></li>`;
+  if (x.type === "nooutcome") return `<li><span class="lamp warn" aria-hidden="true"></span><div class="what">Stopped without a result (${esc(x.r.reason)}), so it was handed to a person</div></li>`;
+  if (x.type === "end") return `<li><span class="lamp ${lampFor(x.r.outcome)}" aria-hidden="true"></span><div><span class="what">Finished: ${esc(OUTCOME[x.r.outcome] || x.r.outcome)}</span> <span class="res">${plural(x.r.steps, "step")}, ${money(x.r.total_cost_usd)}${x.r.branch ? `, branch ${esc(x.r.branch)}` : ""}</span></div></li>`;
+  if (x.type === "gh") return `<li><span class="lamp ${/fail/.test(x.r.status || "") ? "stop" : "ok"}" aria-hidden="true"></span><div><span class="what">GitHub: ${esc(x.r.what || x.r.kind)}</span> <span class="res">${esc(x.r.status || "")}</span>${x.r.url ? ` <a href="${esc(x.r.url)}" target="_blank" rel="noopener">open on GitHub</a>` : ""}</div></li>`;
+  return "";
+}
+
+function stageHtml(b) {
+  const k = view, s = b.st[k], names = b.ev.type === "pull_request" ? NAME_PR : NAME, about = b.ev.type === "pull_request" ? ABOUT_PR : ABOUT;
+  const took = s.t0 && s.t1 && s.t0 !== s.t1 ? `<span class="took">took ${dur(secs(s.t0, s.t1))}</span>` : "";
+  let h = `<div class="stage-head"><h3>${esc(names[k])}</h3><span class="pill ${STATE_LAMP[s.status] || ""}"><span class="lamp ${STATE_LAMP[s.status] || ""}" aria-hidden="true"></span>${STATE_WORD[s.status]}</span>${took}</div><p class="about">${esc(about[k])}</p>`;
+  if (!s.n) {
+    const why = s.status === "skip" ? (k === "change" ? "No code was changed in this case, so there was nothing to edit." : k === "test" ? "This case did not need a test run before investigating." : k === "verify" ? "No code changed, so there was nothing to verify." : "This case did not need this stage.")
+      : b.outcome === "killed" ? "The run was stopped before it got here." : "The run has not got here yet.";
+    return h + `<p class="empty">${esc(why)}</p>`;
+  }
+  h += `<ol class="acts">${s.items.map((x, i) => itemHtml(x, k, i, b)).join("")}</ol>`;
+  if (k === "deliver" && !replay && detail) {
+    const acts = detail.github_actions || [];
+    // posted actions are already in the timeline; this card is for staged (dry-run) ones
+    if (acts.length && !s.items.some(x => x.type === "gh")) h += `<div class="doc"><h4>On GitHub</h4><div class="md"><ul>${acts.map(a => `<li><strong>${esc(a.status || "planned")}</strong>: ${esc(a.what || "")}${a.url ? ` <a href="${esc(a.url)}" target="_blank" rel="noopener">open on GitHub</a>` : ""}${a.note ? ` (${esc(a.note)})` : ""}</li>`).join("")}</ul>` +
+      (acts.some(a => a.status === "dry-run") ? `<p>Dry run: nothing was posted. With <code>watch --publish</code> these go to GitHub, or wait for approval in the <a href="/#run=${encodeURIComponent(selected)}&tab=result">full monitor</a>.</p>` : "") + `</div></div>`;
+    const files = detail.outbox || {};
+    for (const name of Object.keys(files).filter(n => n.endsWith(".md") && n !== "github.md"))
+      h += `<article class="doc"><h4>${esc(DOCS[name] || name)}</h4><div class="md">${md(files[name])}</div></article>`;
+  }
+  return h;
+}
+
+function safetyHtml(b, recs) {
+  const s = b.start, last = recs[recs.length - 1] || {};
+  const calls = recs.filter(r => r.kind === "tool_call").length, blocks = recs.filter(r => r.kind === "guard_block").length;
+  const steps = (b.end && b.end.steps) || last.step || 0, cost = (b.end && b.end.total_cost_usd) || last.cost_usd || 0;
+  const c = detail ? detail.chain : null;
+  const chain = !c ? "Checked when the run is selected" : c.status === "intact" ? `Intact${c.signed ? " and signed" : ""}, ${plural(c.records, "record")}` : c.status === "broken" ? `Broken at record ${c.bad_line}` : c.status === "unverified" ? `In order, ${plural(c.records, "record")}; signed on another machine` : "Written before hash-chaining";
+  const pct = Math.min(100, 100 * cost / (s.max_cost_usd || 1));
+  const tile = (lamp, title, body) => `<div class="tile"><h4><span class="lamp ${lamp}" aria-hidden="true"></span>${title}</h4><p>${body}</p></div>`;
+  return `<h3 id="safety-title">Safety for this run</h3><div class="tiles">` + [
+    tile(blocks ? "warn" : "ok", "Guard", `${plural(calls, "action")} checked in code, ${blocks} blocked`),
+    tile(pct > 75 ? "warn" : "ok", "Budget", `${steps} of ${s.max_steps} steps, ${money(cost)} of ${money(s.max_cost_usd)}<span class="gauge"><i style="width:${pct}%"></i></span>`),
+    tile(s.sandbox === "host" ? "warn" : "ok", "Sandbox", `Test code ran in ${esc(SANDBOX[s.sandbox] || s.sandbox || "the sandbox")}`),
+    tile(!c ? "" : c.status === "intact" ? "ok" : c.status === "broken" ? "stop" : "warn", "Audit trail", `${esc(chain)}. Check it with <code>python -m prowl audit ${esc(selected)}</code>`),
+    tile(S.killed ? "stop" : "ok", "Kill switch", S.killed ? "Pressed: everything is stopped" : "Ready. Stop everything, at the top, cancels any run mid-step"),
+  ].join("") + `</div>`;
+}
+
+/* ---------- state ---------- */
+let S = { runs: [] }, selected = null, pinned = false, detail = null, view = null, viewPinned = false, filter = "", replay = null, lastKey = "";
+const detailRecs = () => detail ? (replay ? detail.records.slice(0, replay.i) : detail.records) : [];
+
+function renderTop() {
+  const w = S.watcher || {};
+  let lamp = "", text;
+  if (S.killed) { lamp = "stop"; text = "Stopped by the kill switch"; }
+  else if (w.alive) { lamp = "ok"; text = `On duty, watching <code>${esc((w.repos || []).map(r => r.replace(/^sandbox\/gh\/([^_]+)__/, "$1/")).join(", ") || "the inbox")}</code>`; }
+  else text = "Off duty. Start it with <code>python -m prowl watch</code>";
+  $("eyes").className = "eyes " + lamp; $("duty-text").innerHTML = text;
+  $("stop").disabled = !!S.killed; $("stop").textContent = S.killed ? "Stopped" : "Stop everything";
+  const b = $("banner"); b.hidden = !S.killed;
+  if (S.killed && !b.dataset.on) { b.dataset.on = "1"; b.innerHTML = `<span>Everything stopped (${esc(S.stop_reason || "manual")}). Work in progress was cancelled, not finished.</span><button type="button" class="resume" id="resume">Resume watching</button>`; }
+  if (!S.killed) b.dataset.on = "";
+}
+function feedText(r) {
+  switch (r.kind) {
+    case "base_tested": return `Tested ${r.commit}: ${r.exit_code === 0 ? "passing" : "failing"}`;
+    case "ci_failure_detected": return "Tests fail, so a CI case was opened";
+    case "flaky_detected": return `Flaky test ${testName(r.signature)}: passed on a re-run, nothing changed`;
+    case "branch_detected": return `New branch ${r.branch}, so a review was opened`;
+    case "duplicate_skipped": return "Same failure already has a fix open, skipped";
+    case "github_synced": return `Synced ${r.slug || "GitHub"}: ${plural((r.open_prs || []).length, "open PR")}`;
+    case "actions_detected": return "Failed GitHub Actions run, so a CI case was opened";
+    case "github_error": return `GitHub error: ${r.error || "unknown"}`;
+    default: return r.kind.replace(/_/g, " ");
+  }
+}
+function renderCases() {
+  for (const b of $("chips").children) b.setAttribute("aria-pressed", b.dataset.f === filter);
+  const runs = (S.runs || []).filter(r => !filter || r.type === filter).slice(0, 40);
+  $("case-list").innerHTML = runs.length ? runs.map(r => `<li><button type="button" data-id="${esc(r.id)}" data-lamp="${lampFor(r.state)}" aria-current="${r.id === selected}">
+      <span class="t">${esc(r.title)}</span>
+      <span class="m"><span class="o">${esc(OUTCOME[r.state] || r.state)}</span><span>${esc(TYPE[r.type] || r.type || "")}</span><span>${hhmm(r.started)}</span></span></button></li>`).join("")
+    : `<li class="empty">${S.runs.length ? "No cases of this type yet." : "No cases yet."}</li>`;
+  const feed = (S.sentinel || []).slice(-6).reverse();
+  $("watch").innerHTML = feed.length ? feed.map(r => `<li><time>${esc((r.t || "").slice(11, 19))}</time><span>${esc(feedText(r))}</span></li>`).join("")
+    : `<li>Nothing yet. Repo watch checks every few seconds while <code>watch</code> runs.</li>`;
+}
+
+function renderCase() {
+  const has = !!detail;
+  $("case-empty").hidden = has; $("case-body").hidden = !has;
+  if (!has) return;
+  const recs = detailRecs(), b = build(recs), sum = detail.summary;
+  // follow the run while it moves; a finished run opens on what it delivered, a stopped one where it stopped
+  if (!viewPinned || replay) view = replay || b.outcome === "running" || b.outcome === "killed" ? b.current : "deliver";
+  const run = recs[0] && recs[recs.length - 1] ? secs(recs[0].t, recs[recs.length - 1].t) : 0;
+  const last = recs[recs.length - 1] || {}, lamp = lampFor(b.outcome);
+  $("badge").className = "badge " + lamp;
+  $("badge").innerHTML = `<span class="lamp ${lamp}" aria-hidden="true"></span>${esc(replay && b.outcome === "running" ? "Replaying" : OUTCOME[b.outcome] || b.outcome)}`;
+  $("case-title").textContent = sum.title;
+  $("lede").textContent = lede(b);
+  const facts = [["Type", TYPE[sum.type] || sum.type], ["Repository", (b.ev.github && b.ev.github.slug) || sum.repo], ["Started", hhmm(sum.started)],
+    ["Took", run ? dur(run) : "under a second"], ["Steps", (b.end && b.end.steps) || last.step || 0], ["Cost", money((b.end && b.end.total_cost_usd) || last.cost_usd || 0)],
+    ["Model", [sum.backend, sum.model && `(${sum.model})`].filter(Boolean).join(" ")]];
+  $("facts").innerHTML = facts.filter(f => f[1] !== "" && f[1] != null).map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("");
+  $("replay").textContent = replay ? "Stop the replay" : "Replay this run";
+  $("replay").classList.toggle("on", !!replay);
+  $("replay").hidden = sum.state === "running";
+  $("replaying").hidden = !replay;
+  if (replay) {
+    const n = detail.records.length, pct = Math.round(100 * replay.i / n);
+    $("replaying").innerHTML = `<span>Replaying the recorded trace. Nothing is being run again.</span><span class="prog" role="progressbar" aria-label="Replay progress" aria-valuemin="0" aria-valuemax="${n}" aria-valuenow="${replay.i}"><i style="width:${pct}%"></i></span><span class="count">record ${replay.i} of ${n}</span>`;
+  }
+  $("line").innerHTML = lineHtml(b);
+  $("stage").style.setProperty("--at", `${(STAGES.indexOf(view) + .5) / STAGES.length * 100}%`);
+  $("stage").innerHTML = stageHtml(b);
+  $("safety").innerHTML = safetyHtml(b, recs);
+  $("monitor-link").href = `/#run=${encodeURIComponent(selected)}&tab=steps`;
+}
+
+/* ---------- data ---------- */
+const CSRF = document.querySelector('meta[name="prowl-token"]')?.content || "";
+async function getJSON(url, opts = {}) {
+  const headers = { ...(opts.headers || {}) };
+  if ((opts.method || "GET").toUpperCase() === "POST" && CSRF) headers["X-Prowl-Token"] = CSRF;
+  const r = await fetch(url, { ...opts, headers });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  return r.json();
+}
+async function tick() {
+  try { S = await getJSON("/api/state"); }
+  catch { $("duty-text").textContent = "Lost the connection. Is prOwl still running?"; $("eyes").className = "eyes stop"; return; }
+  if (!pinned || !S.runs.some(r => r.id === selected)) {
+    const live = S.runs.find(r => r.state === "running");
+    const next = (live || S.runs[0] || {}).id || null;
+    if (next !== selected) { stopReplay(); selected = next; viewPinned = false; lastKey = ""; }
+  }
+  renderTop(); renderCases();
+  const sum = S.runs.find(r => r.id === selected);
+  const key = sum ? `${sum.id}:${sum.step}:${sum.state}:${sum.verified}:${sum.last_kind}` : "";
+  if (!sum) { detail = null; lastKey = ""; renderCase(); return; }
+  if (key !== lastKey && !replay) {
+    try { detail = await getJSON("/api/run?id=" + encodeURIComponent(selected)); lastKey = key; } catch { return; }
+    renderCase();
+  }
+}
+
+function stopReplay() { if (replay) { clearTimeout(replay.timer); replay = null; } }
+function stepReplay() {
+  if (!replay) return;
+  const recs = detail.records;
+  // jump over the model's reasoning: it is shown with the action that follows it
+  do { replay.i++; } while (replay.i < recs.length && recs[replay.i - 1].kind === "model");
+  if (replay.i >= recs.length) { replay = null; viewPinned = false; renderCase(); return; }
+  renderCase();
+  replay.timer = setTimeout(stepReplay, 700);
+}
+
+/* ---------- events ---------- */
+$("case-list").addEventListener("click", e => {
+  const b = e.target.closest("button[data-id]"); if (!b) return;
+  stopReplay(); selected = b.dataset.id; pinned = true; viewPinned = false; lastKey = ""; history.replaceState(null, "", `#run=${encodeURIComponent(selected)}`); tick();
+});
+$("chips").addEventListener("click", e => { const b = e.target.closest("button[data-f]"); if (!b) return; filter = b.dataset.f; renderCases(); });
+$("line").addEventListener("click", e => {
+  const b = e.target.closest("button[data-k]"); if (!b) return;
+  view = b.dataset.k; viewPinned = true; renderCase(); $("line").querySelector(`[data-k="${view}"]`).focus();
+});
+$("line").addEventListener("keydown", e => {
+  if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+  e.preventDefault();
+  const i = STAGES.indexOf(view), d = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1;
+  view = STAGES[(i + d + STAGES.length) % STAGES.length]; viewPinned = true; renderCase(); $("line").querySelector(`[data-k="${view}"]`).focus();
+});
+$("stage").addEventListener("click", e => {
+  const m = e.target.closest("button.more"); if (!m) return;
+  const k = m.dataset.why; openWhy.has(k) ? openWhy.delete(k) : openWhy.add(k); renderCase();
+});
+$("stage").addEventListener("toggle", e => { const k = e.target.dataset && e.target.dataset.o; if (k) e.target.open ? openOut.add(k) : openOut.delete(k); }, true);
+$("replay").addEventListener("click", () => {
+  if (replay) { stopReplay(); viewPinned = false; renderCase(); return; }
+  if (!detail) return;
+  replay = { i: 0, timer: null }; viewPinned = false; stepReplay();
+});
+$("stop").addEventListener("click", async () => {
+  $("stop").disabled = true;
+  try { await getJSON("/api/kill", { method: "POST" }); } catch (err) { alert("Could not stop: " + err.message); }
+  tick();
+});
+$("banner").addEventListener("click", async e => {
+  const btn = e.target.closest("#resume"); if (!btn) return;
+  btn.disabled = true;
+  try { await getJSON("/api/resume", { method: "POST" }); } catch (err) { alert("Could not resume: " + err.message); btn.disabled = false; }
+  tick();
+});
+// a case can be linked to, and #run=<id>&replay=1 opens straight into its replay
+const hash = new URLSearchParams(location.hash.slice(1));
+if (hash.get("run")) { selected = hash.get("run"); pinned = true; }
+tick().then(() => { if (hash.get("replay") === "1" && detail && detail.summary.state !== "running") $("replay").click(); });
+setInterval(tick, 1500);
+</script>
+</body>
+</html>

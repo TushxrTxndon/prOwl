@@ -75,7 +75,7 @@ python -m prowl watch                              # unattended; PROWL_CLAUDE_MO
 python -m prowl sandbox                            # optional, needs Docker: test code then runs in a container with no network
 ```
 
-Open `http://127.0.0.1:8765` and choose **Result** to read the review and see the independently re-tested fixup. Use `watch --offline` without `--pr-only` to see all three demo scenarios.
+Open **`http://127.0.0.1:8765/walkthrough`**. Each run is a case drawn as a line of six stages: Trigger, Reproduce, Investigate, Change, Verify and Deliver. Select a stage to see what the agent did there, why, and the evidence (test output, diffs, the review it posted). **Replay this run** plays back a finished run from its signed trace, and `#run=<id>&replay=1` links straight to a replay. The full operator monitor at `http://127.0.0.1:8765` adds the system diagram, the issue form and GitHub approval. Use `watch --offline` without `--pr-only` to see all three demo scenarios.
 
 | Trigger | Found by | What a good run does |
 | --- | --- | --- |

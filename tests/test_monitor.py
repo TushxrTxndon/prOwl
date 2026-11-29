@@ -57,6 +57,10 @@ def test_page_and_run_detail(base, tmp_path):
     res = daemon.handle(ci, ScriptedBackend([{"tool": "run_tests"}, {"tool": "escalate", "args": {"reason": "r", "findings": "f"}}]), retry=False)
     status, page = call(base + "/")
     assert status == 200 and "prOwl" in page
+    # the walkthrough gets the same CSRF token, so its Stop button works
+    status, walk = call(base + "/walkthrough")
+    tok = re.search(r'<meta name="prowl-token" content="([^"]+)"', walk)
+    assert status == 200 and tok and tok.group(1) == _csrf(base) and 'id="stop"' in walk
     status, st = call(base + "/api/state")
     run = next(r for r in st["runs"] if r["id"] == res["run_id"])
     assert run["state"] == "escalated" and run["tools"] == 2 and run["type"] == "ci_failure"
