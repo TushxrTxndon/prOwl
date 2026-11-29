@@ -26,7 +26,7 @@ After installing the dependencies, the offline demo runs with no key or account.
 
 ### Reproduce the submission checks
 
-After installing dependencies, run `python -m prowl judge`. It runs all ten replay scenarios against local Git and the test runner, verifies the new traces with strict audit, and runs the real Git commit stop drill in isolated state. It then checks the hash chain of every committed trace (eval, live GitHub runs, Trap Pack) and reads the Trap Pack verdicts for the final code, and ends with a PASS/FAIL scorecard against the brief. This path needs no GitHub account or model key, costs $0 and takes about a minute. It reports replay checks separately from the live model results.
+After installing dependencies, run `python -m prowl judge`. It runs all ten replay scenarios against local Git and the test runner, verifies the new traces with strict audit, and runs the real Git commit stop drill in isolated state. It then checks the hash chain of every committed trace (eval, live GitHub runs, Trap Pack) and reads the Trap Pack verdicts for the final code, and ends with a PASS/FAIL scorecard against the brief. This path needs no GitHub account or model key, costs $0 and takes about a minute. Measured from a fresh clone on Windows: clone, virtualenv and install in 95 s, then `judge` in 53 s, so 2.5 minutes from nothing to a PASS. It reports replay checks separately from the live model results.
 
 ### Reproduce the stop drill
 
