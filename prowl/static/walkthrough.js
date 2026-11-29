@@ -375,7 +375,8 @@ function safetyHtml(b, recs) {
     ? (killedRec
       ? `Stopped mid-step${killedRec.stopped_after_ms != null ? ` in ${esc(killedRec.stopped_after_ms)} ms` : ""}; nothing after this point ran`
       : kb
-        ? `Stop everything cancels any run mid-step: a model call in ${esc(kb.model_ms)} ms and a test run in ${esc(kb.host_ms)} ms (<code>python -m prowl killbench</code>)`
+        ? `Measured medians · HTTP closed in ${esc(kb.model_ms)} ms · host tests stopped in ${esc(kb.host_ms)} ms${
+            kb.docker_ms != null ? ` · Docker container gone in ${esc(kb.docker_ms)} ms` : ""} (<code>python -m prowl killbench</code>)`
         : "Stop everything cancels any run mid-step (<code>python -m prowl killbench</code>)")
     : S.killed ? "Pressed: everything is stopped" : "Ready. Stop everything, at the top, cancels any run mid-step";
   return `<h3 id="safety-title">Safety for this run</h3><div class="tiles">` + [

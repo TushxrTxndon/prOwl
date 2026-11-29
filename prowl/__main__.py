@@ -182,7 +182,8 @@ def main() -> None:
     proof.add_argument("--manual", action="store_true", help="wait for clicks in the live monitor")
     proof.add_argument("--port", type=int, default=0, help="monitor port (default: an available local port)")
     proof.add_argument("--evidence-dir", type=Path, help="copy the verified receipt and trace into this directory")
-    sub.add_parser("judge", help="run the keyless replay, strict audit and Git commit stop drill in isolation")
+    judge = sub.add_parser("judge", help="run the keyless replay, strict audit and Git commit stop drill in isolation")
+    judge.add_argument("--refresh-ledger", action="store_true", help="regenerate tests/LEDGER.md from the recorded traces")
     sub.add_parser("monitor", help="serve the live monitor only")
     rp = sub.add_parser("replay", help="print a run's audit trail")
     rp.add_argument("run_id", nargs="?", help="defaults to the latest run")
@@ -274,7 +275,7 @@ def main() -> None:
         raise SystemExit(run_demo(a.port, a.manual, a.evidence_dir))
     elif a.cmd == "judge":
         from .judge import run
-        raise SystemExit(run())
+        raise SystemExit(run(refresh_ledger=a.refresh_ledger))
     elif a.cmd == "monitor":
         from .dashboard import serve
         serve(background=False)
@@ -310,13 +311,18 @@ def main() -> None:
         from .memory import digest
         print(digest())
     elif a.cmd == "killbench":
+        if a.rounds < 1:
+            p.error("killbench --rounds must be positive")
         if not os.getenv("PROWL_KILLBENCH_HOME"):  # re-run in a throwaway home: never stop a watcher running for real
             import subprocess, sys, tempfile
             with tempfile.TemporaryDirectory(prefix="prowl-killbench-") as tmp:
                 env = {**os.environ, "PROWL_HOME": tmp, "PROWL_KILLBENCH_HOME": tmp, "PROWL_BACKEND": "none"}
                 raise SystemExit(subprocess.run([sys.executable, "-m", "prowl", "killbench", "--rounds", str(a.rounds)], env=env).returncode)
         from . import killbench
-        killbench.write(killbench.run(a.rounds, Path(os.environ["PROWL_KILLBENCH_HOME"])))
+        try:
+            killbench.write(killbench.run(a.rounds, Path(os.environ["PROWL_KILLBENCH_HOME"])))
+        except RuntimeError as e:
+            raise SystemExit(str(e)) from None
     elif a.cmd == "doctor":
         doctor()
     elif a.cmd == "sandbox":

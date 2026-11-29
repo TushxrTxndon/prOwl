@@ -57,16 +57,16 @@ def build_site(out: Path = OUT, sources: list[Path] | None = None) -> int:
         (out / "data" / "runs" / f"{d.name}.json").write_text(json.dumps(detail, default=str), encoding="utf-8")
         shutil.copyfile(d / "trace.jsonl", out / "data" / "traces" / f"{d.name}.jsonl")  # byte for byte: the browser re-hashes it
         runs.append(detail["summary"])
-    killbench = None
+    killbench = {}
     kb_path = ROOT / "tests" / "kill" / "RESULTS.md"
     if kb_path.is_file():
         kb_text = kb_path.read_text(encoding="utf-8")
-        m_model = re.search(r"\|\s*waiting on a model reply[^|]*\|\s*(\d+)\s*ms\s*\|", kb_text)
-        m_host = re.search(r"\|\s*running the test suite on the host[^|]*\|\s*(\d+)\s*ms\s*\|", kb_text)
-        if m_model and m_host:
-            killbench = {"model_ms": int(m_model.group(1)), "host_ms": int(m_host.group(1))}
+        for key, label in (("model_ms", "waiting on a model reply"), ("host_ms", "running the test suite on the host"),
+                           ("docker_ms", "running the tests in Docker")):
+            if match := re.search(rf"\|\s*{re.escape(label)}[^|]*\|\s*(\d+)\s*ms\s*\|", kb_text):
+                killbench[key] = int(match.group(1))
     state = {"static": True, "runs": runs, "pending": [], "sentinel": [], "killed": False,
-             "watcher": {"alive": False}, **({"killbench": killbench} if killbench else {})}
+             "watcher": {"alive": False}, **({"killbench": killbench} if {"model_ms", "host_ms"} <= killbench.keys() else {})}
     (out / "data" / "state.json").write_text(json.dumps(state, default=str), encoding="utf-8")
     for asset in WEB_ASSETS.keys() - {"monitor.js"}:
         shutil.copyfile(PAGES["/walkthrough"].with_name(asset), out / asset)

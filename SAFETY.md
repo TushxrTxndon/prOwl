@@ -44,7 +44,9 @@ Every item below is enforced in code. `tests/test_guardrails.py`, `tests/test_e2
 - **during a test run**: the whole test process tree is killed (Win32 Job Object with `taskkill` fallback on Windows; process group `SIGKILL` on POSIX), and in Docker the container is killed by name;
 - **during the independent re-test**: it is stopped and recorded as not run, never as a failed fix.
 
-Measured with `python -m prowl killbench` (5 rounds each, Windows 11): stop pressed while waiting on a 30 s model call: median 73 ms until the run has returned; while the test suite runs: 33 ms; in Docker: 0.5 s until the container is gone. Details in [tests/kill/RESULTS.md](tests/kill/RESULTS.md). That measures how fast a stop is; `python -m prowl demo-kill` proves what it leaves behind: it presses the monitor's Stop button during a real commit and writes a receipt with 0 commits, 0 branches and 0 GitHub writes, a publish refused as stale after resume, and an intact signed audit ([docs/kill-receipt.json](docs/kill-receipt.json)).
+`python -m prowl killbench` measures actual HTTP socket closure, host process-tree termination, and Docker container removal. The report gives the median and range for each workload. [Benchmark results](tests/kill/RESULTS.md)
+
+`python -m prowl demo-kill` presses the monitor's Stop button during a real commit and writes a receipt with 0 commits, 0 branches and 0 GitHub writes, a publish refused as stale after resume, and an intact signed audit. [Stop receipt](docs/kill-receipt.json)
 
 The `killed` trace record includes `stopped_after_ms`, the time from the button press to the run stopping. When `watch` is running with the live monitor, pressing **Stop everything** pauses the watcher while keeping the monitor online; clicking **Resume watching** (`POST /api/resume`) clears `runs/STOP` and advances the kill epoch cleanly.
 
@@ -63,7 +65,7 @@ The published walkthrough re-hashes JSONL records in the browser and checks the 
 ## Known limits
 - Local host and network-namespace modes are for trusted code. Use Docker for test execution on code from outside your team. Docker is required for tests on GitHub-triggered events.
 - The base sandbox image has Python 3.12 and pytest; dependency-cached `prowl-env:<hash>` images auto-install trusted base-commit lockfiles (`requirements*.txt`, `pyproject.toml`, `package-lock.json`, `go.mod`) without running untrusted PR build hooks.
-- Legacy historical traces in `tests/eval/traces/` and `tests/trap-pack/traces/` predate HMAC signing (`signed: false`) and verify cleanly under default `prowl audit`; pass `--strict` to require HMAC signatures everywhere.
+- Historical evidence includes 26 runs recorded before hash chaining. The ledger pins their original paths and contents. It checks the SHA-256 chains on later recordings and requires HMAC signatures on fresh judge runs. [Recorded run ledger](tests/LEDGER.md)
 - The fixup proof covers Python files (syntax tree) and `.md`/`.rst` prose. Other languages' formatting fixes are reported as findings instead.
 
 Runtime traces may contain source code, event text, and tool output. Keep them private unless the source and outputs are suitable for sharing. The review diff tools omit protected paths and redact recognized credentials. Review a trace before adding it to the repository.

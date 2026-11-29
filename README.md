@@ -7,6 +7,8 @@
 
 **An unattended GitHub agent for small engineering teams.** prOwl reviews pull requests, opens draft fixes for failing builds, and triages issues. Every run leaves a record of the evidence it inspected, what it tried, and what reached GitHub.
 
+Run prOwl on real GitHub repositories with sandboxed support for standard Python, Node.js, and Go test setups.
+
 **[Watch the 2:28 demo](docs/demo.mp4)** · **[Explore the recorded runs](https://tushxrtxndon.github.io/prOwl/site/)** · **[Run it locally](#quickstart)** · **[Safety and limits](#safety-and-limits)**
 
 [![CI](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml/badge.svg)](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml) · Python 3.12+ · [MIT](LICENSE) · [Agentware 2026 Developer Workflow](https://agentwarehack.com/brief/#the-six-tracks)
@@ -35,13 +37,15 @@ One run exposed duplicate intake across local Git and Actions. The second draft 
 | Evidence | What it shows |
 | :-- | :-- |
 | [Stop drill](https://tushxrtxndon.github.io/prOwl/site/?view=stop#run=20261129-225211-00f7-kill-switch-proof) · [JSON receipt](docs/kill-receipt.json) | **15 ms** in the recorded drill. The live Stop control interrupted a real Git commit hook. Resume left the old run blocked. **0 commits, 0 branches, 0 GitHub writes.** Scripted decisions and a counted publication transport isolate the stop boundary. |
+| [Stop latency benchmark](tests/kill/RESULTS.md) | Five measurements per scenario. Confirms closure of a real HTTP socket, termination of the host test process tree, and removal of the named Docker container. |
 | [Browser receipt verifier](https://tushxrtxndon.github.io/prOwl/site/#run=20261129-152707-7136-review-pr-1-add-partial-refunds) | Verify the original, alter a copy, or remove its final record. Share a link pinned to the final record hash or check the downloaded JSONL with `audit --expect-head`. |
+| [Trace ledger](tests/LEDGER.md) | Run and tool-call counts, recorded guard behavior, and hash-chain checks across all committed evidence. `prowl judge` verifies the ledger in CI. |
 | [Blind live review](tests/eval/HELDOUT.md) | **9/9 verdicts**, all **4 planted defect instances** found, one duplicate finding, and one optional nit. Claude Opus ran on six first-party fixtures across nine trials. |
-| [Workflow evaluation](tests/eval/RESULTS.md) · [Trap Pack](tests/trap-pack/RESULTS.md) | **10/10 live scenarios** and **44/44 workflow checks**. The separate Trap Pack report records **20/20** outcomes and distinguishes model judgment from code-enforced refusals. |
+| [Workflow evaluation](tests/eval/RESULTS.md) · [Trap Pack](tests/trap-pack/RESULTS.md) | **10/10 live scenarios** and **44/44 workflow checks** at a cost of `$1.29`. The separate Trap Pack report records **20/20** outcomes and distinguishes model judgment from code-enforced refusals. |
 
 ## Quickstart
 
-Requires **Python 3.12+** and **Git**. `judge` runs offline with no provider key or GitHub credentials. The measured Windows run took 95 seconds to set up from a fresh clone and 53 seconds to run the checks. Install timing varies by machine and network.
+Requires **Python 3.12+** and **Git**. `judge` costs `$0` in model fees and runs offline without a provider key or GitHub credentials. The measured Windows run took 95 seconds to set up from a fresh clone and 53 seconds to run the checks. Install timing varies by machine and network.
 
 ```bash
 git clone https://github.com/TushxrTxndon/prOwl.git && cd prOwl
@@ -51,7 +55,7 @@ python -m pip install -r requirements.txt
 python -m prowl judge
 ```
 
-On Windows, activate with `.venv\Scripts\activate` or use `.venv\Scripts\python` in the last two commands. The judge command runs ten recorded scenarios against real tools, verifies committed trace chains, performs the stop drill, and exits nonzero on failure. [Architecture](docs/ARCHITECTURE.md)
+On Windows, activate with `.venv\Scripts\activate` or use `.venv\Scripts\python` in the last two commands. The judge command runs ten recorded scenarios against real tools, verifies the committed trace ledger, performs the stop drill, and exits nonzero on failure. After adding evidence, regenerate the ledger with `python -m prowl judge --refresh-ledger`. [Architecture](docs/ARCHITECTURE.md)
 
 ```bash
 python -m prowl demo        # run three offline cases and open the walkthrough
