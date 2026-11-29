@@ -1,0 +1,11 @@
+--- a/invoice/invoice.py
++++ b/invoice/invoice.py
+@@ -54,7 +54,7 @@
+         self.paid_cents += cents
+ 
+     def refund(self, cents: int) -> None:
+-        # give money back to the custmer once the invoice is payed 
++        # give money back to the customer once the invoice is paid
+         self.paid_cents -= cents
+ 
+     @property

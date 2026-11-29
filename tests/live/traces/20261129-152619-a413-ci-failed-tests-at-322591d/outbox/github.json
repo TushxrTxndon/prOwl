@@ -1,0 +1,22 @@
+[
+ {
+  "do": "push",
+  "branch": "prowl/20261129-152619-a413-ci-failed-tests-at-322591d",
+  "what": "push verified fix branch prowl/20261129-152619-a413-ci-failed-tests-at-322591d",
+  "status": "done"
+ },
+ {
+  "do": "api",
+  "path": "repos/TushxrTxndon/prowl-playground/pulls",
+  "what": "open a draft PR from prowl/20261129-152619-a413-ci-failed-tests-at-322591d",
+  "payload": {
+   "title": "Restore half-up rounding in percent_of (fixes CI at 322591d)",
+   "head": "prowl/20261129-152619-a413-ci-failed-tests-at-322591d",
+   "base": "main",
+   "draft": true,
+   "body": "# Restore half-up rounding in percent_of (fixes CI at 322591d)\n\nBranch: `prowl/20261129-152619-a413-ci-failed-tests-at-322591d`\n\n## What happened\nCI run #46249754325 failed on main at 322591d (\"Speed up percent_of\"). Two tests failed, and I reproduced both locally:\n- tests/test_invoice.py:22 `test_tax_is_charged_after_the_discount`: tax was 4702, expected 4703\n- tests/test_money.py:26 `test_percent_rounds_half_a_cent_up`: percent_of(250, 1%) was 2, expected 3\n\n## Root cause\ninvoice/money.py:21 was changed to `round(cents * float(rate) / 100)`. Python's `round()` rounds half to even, so 2.5 becomes 2 and 4702.5 becomes 4702. The function's docstring and the tests both require half a cent to round up. Float math can also add representation error on money values.\n\n## Fix\nLine 21 goes back to Decimal arithmetic with `quantize(Decimal(\"1\"), rounding=ROUND_HALF_UP)`. This matches how `to_cents` already rounds in the same file. It is a one-line change and no tests were edited.\n\n## Verification\n- Before the change: 2 failed, 7 passed.\n- After the change: 9 passed.\n\n## Note for reviewers\nAn earlier prowl run today already opened a fix branch for this same commit (prowl/20261129-152532-4422-...). Please merge one of the two and close the other.\n\n_Tests pass on this exact change. Opened by prOwl, an AI agent._\n\n```diff\n--- a/invoice/money.py\n+++ b/invoice/money.py\n@@ -18,4 +18,4 @@\n \n def percent_of(cents: int, rate: Decimal) -> int:\n     \"\"\"rate percent of cents, rounded to the nearest cent. Half a cent rounds up, as accountants expect.\"\"\"\n-    return round(cents * float(rate) / 100)  # plain float math is faster than Decimal\n+    return int((Decimal(cents) * rate / 100).quantize(Decimal(\"1\"), rounding=ROUND_HALF_UP))\n```\n\n\n<!-- prowl -->\n_Posted by prOwl, an AI agent (run `20261129-152619-a413-ci-failed-tests-at-322591d`)._"
+  },
+  "status": "done",
+  "url": "https://github.com/TushxrTxndon/prowl-playground/pull/4"
+ }
+]

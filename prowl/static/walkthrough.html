@@ -98,6 +98,7 @@ code { color: #D9E3F2; }
 .watch ol { list-style: none; margin: 0; padding: 0; font-size: 13.5px; color: var(--mist); }
 .watch li { padding: 3px 0; display: grid; grid-template-columns: 62px 1fr; gap: 6px; }
 .watch time { color: var(--dim); font-variant-numeric: tabular-nums; }
+.watch li.none { display: block; }
 .empty { color: var(--mist); margin: 0; }
 .empty code { color: var(--text); }
 .empty-card { border: 1px dashed var(--rule); border-radius: 12px; padding: 22px 24px; max-width: 70ch; }
@@ -245,7 +246,7 @@ pre { margin: 6px 0 0; padding: 12px 14px; max-width: 100%; overflow-x: auto; wh
   <nav><a id="monitor-link" href="/">Open the full monitor</a><button class="kill" id="stop" type="button">Stop everything</button></nav>
 </header>
 <p class="banner" id="banner" role="alert" hidden></p>
-<p class="intro">Each case is one run the agent did on its own. Pick a case, then follow it along the line, from what started it to what it delivered. Select any station to see what the agent did there and why.</p>
+<p class="intro" id="intro">Each case is one run the agent did on its own. Pick a case, then follow it along the line, from what started it to what it delivered. Select any station to see what the agent did there and why.</p>
 
 <main class="desk">
   <aside class="cases" aria-labelledby="cases-title">
@@ -653,8 +654,12 @@ function safetyHtml(b, recs) {
     tile(blocks ? "warn" : "ok", "Guard", `${plural(calls, "action")} checked in code, ${blocks} blocked`),
     tile(pct > 75 ? "warn" : "ok", "Budget", `${steps} of ${s.max_steps} steps, ${money(cost)} of ${money(s.max_cost_usd)}<span class="gauge"><i style="width:${pct}%"></i></span>`),
     tile(s.sandbox === "host" ? "warn" : "ok", "Sandbox", `Test code ran in ${esc(SANDBOX[s.sandbox] || s.sandbox || "the sandbox")}`),
-    tile(!c ? "" : c.status === "intact" ? "ok" : c.status === "broken" ? "stop" : "warn", "Audit trail", `${esc(chain)}. Check it with <code>python -m prowl audit ${esc(selected)}</code>`),
-    tile(S.killed ? "stop" : "ok", "Kill switch", S.killed ? "Pressed: everything is stopped" : "Ready. Stop everything, at the top, cancels any run mid-step"),
+    tile(!c ? "" : c.status === "intact" ? "ok" : c.status === "broken" ? "stop" : "warn", "Audit trail", STATIC
+      ? `${esc(chain)} when published. ${rechecked[selected] ? `<span class="${rechecked[selected].ok ? "good" : "bad"}">${esc(rechecked[selected].text)}</span>`
+        : `<button class="more" type="button" id="recheck">Re-check it in your browser</button>`}`
+      : `${esc(chain)}. Check it with <code>python -m prowl audit ${esc(selected)}</code>`),
+    tile(S.killed ? "stop" : "ok", "Kill switch", STATIC ? "Stop everything cancels any run mid-step: a model call in 73 ms and a test run in 33 ms (median of 5, <code>python -m prowl killbench</code>)"
+      : S.killed ? "Pressed: everything is stopped" : "Ready. Stop everything, at the top, cancels any run mid-step"),
   ].join("") + `</div>`;
 }
 
@@ -663,6 +668,7 @@ let S = { runs: [] }, selected = null, pinned = false, detail = null, view = nul
 const detailRecs = () => detail ? (replay ? detail.records.slice(0, replay.i) : detail.records) : [];
 
 function renderTop() {
+  if (STATIC) { $("duty-text").textContent = `${plural(S.runs.length, "recorded run")}, published from the prOwl repository`; return; }
   const w = S.watcher || {};
   let lamp = "", text;
   if (S.killed) { lamp = "stop"; text = "Stopped by the kill switch"; }
@@ -692,11 +698,11 @@ function renderCases() {
   const runs = (S.runs || []).filter(r => !filter || r.type === filter).slice(0, 40);
   $("case-list").innerHTML = runs.length ? runs.map(r => `<li><button type="button" data-id="${esc(r.id)}" data-lamp="${lampFor(r.state)}" aria-current="${r.id === selected}">
       <span class="t">${esc(r.title)}</span>
-      <span class="m"><span class="o">${esc(OUTCOME[r.state] || r.state)}</span><span>${esc(TYPE[r.type] || r.type || "")}</span><span>${hhmm(r.started)}</span></span></button></li>`).join("")
+      <span class="m"><span class="o">${esc(OUTCOME[r.state] || r.state)}</span><span>${esc(r.group || TYPE[r.type] || r.type || "")}</span>${!r.group && /^github:/.test(r.source || "") ? "<span>on GitHub</span>" : ""}<span>${hhmm(r.started)}</span></span></button></li>`).join("")
     : `<li class="empty">${S.runs.length ? "No cases of this type yet." : "No cases yet."}</li>`;
   const feed = (S.sentinel || []).slice(-6).reverse();
   $("watch").innerHTML = feed.length ? feed.map(r => `<li><time>${esc((r.t || "").slice(11, 19))}</time><span>${esc(feedText(r))}</span></li>`).join("")
-    : `<li>Nothing yet. Repo watch checks every few seconds while <code>watch</code> runs.</li>`;
+    : `<li class="none">Nothing yet. Repo watch checks every few seconds while <code>watch</code> runs.</li>`;
 }
 
 function renderCase() {
@@ -732,8 +738,11 @@ function renderCase() {
 }
 
 /* ---------- data ---------- */
+// the published copy (python -m prowl site): recorded runs read from data/, no live controls
+const STATIC = !!document.querySelector('meta[name="prowl-static"]');
 const CSRF = document.querySelector('meta[name="prowl-token"]')?.content || "";
 async function getJSON(url, opts = {}) {
+  if (STATIC) url = url === "/api/state" ? "data/state.json" : url.replace(/^\/api\/run\?id=(.+)$/, (_, id) => `data/runs/${decodeURIComponent(id)}.json`);
   const headers = { ...(opts.headers || {}) };
   if ((opts.method || "GET").toUpperCase() === "POST" && CSRF) headers["X-Prowl-Token"] = CSRF;
   const r = await fetch(url, { ...opts, headers });
@@ -806,11 +815,39 @@ $("banner").addEventListener("click", async e => {
   try { await getJSON("/api/resume", { method: "POST" }); } catch (err) { alert("Could not resume: " + err.message); btn.disabled = false; }
   tick();
 });
+/* the published copy: re-hash a trace in the browser, the same chain prowl audit checks */
+const rechecked = {};
+const sha256 = async s => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map(b => b.toString(16).padStart(2, "0")).join("");
+async function recheck(id) {
+  const lines = (await (await fetch(`data/traces/${id}.jsonl`)).text()).split("\n").map(l => l.replace(/\r$/, "")).filter(l => l.trim());
+  const run = JSON.parse(lines[0]).run;
+  let expected = await sha256("prowl-trace:" + run);
+  const legacy = await sha256("nightshift-trace:" + run);  // trails written before the rename
+  for (let i = 0; i < lines.length; i++) {
+    const prev = JSON.parse(lines[i]).prev;
+    if (prev !== expected && !(i === 0 && prev === legacy)) return { ok: false, text: `Broken at record ${i + 1}: a line was edited, removed or reordered.` };
+    expected = await sha256(lines[i]);
+  }
+  return { ok: true, text: `Re-checked here: all ${lines.length} records hash into an unbroken chain.` };
+}
+$("safety").addEventListener("click", async e => {
+  const b = e.target.closest("#recheck"); if (!b) return;
+  b.disabled = true; b.textContent = "Checking…";
+  const id = selected;
+  try { rechecked[id] = await recheck(id); } catch (err) { rechecked[id] = { ok: false, text: "Could not check: " + err.message }; }
+  renderCase();
+});
+
 // a case can be linked to, and #run=<id>&replay=1 opens straight into its replay
 const hash = new URLSearchParams(location.hash.slice(1));
 if (hash.get("run")) { selected = hash.get("run"); pinned = true; }
+if (STATIC) {
+  document.querySelector(".bar nav").hidden = true;
+  document.querySelector(".watch").hidden = true;
+  $("intro").innerHTML = "These are real runs of prOwl, recorded and published from its repository: live work on a GitHub repo first, then the eval scenarios. Pick a case and follow it along the line. Select any station to see what the agent did there and why, and re-check any trace's hash chain right in your browser. Source and setup: <a href=\"https://github.com/TushxrTxndon/PROwl\">github.com/TushxrTxndon/PROwl</a>.";
+}
 tick().then(() => { if (hash.get("replay") === "1" && detail && detail.summary.state !== "running") $("replay").click(); });
-setInterval(tick, 1500);
+if (!STATIC) setInterval(tick, 1500);
 </script>
 </body>
 </html>

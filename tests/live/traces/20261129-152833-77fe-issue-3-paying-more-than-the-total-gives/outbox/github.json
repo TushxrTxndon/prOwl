@@ -1,0 +1,12 @@
+[
+ {
+  "do": "api",
+  "path": "repos/TushxrTxndon/prowl-playground/issues/3/comments",
+  "what": "comment on issue #3",
+  "payload": {
+   "body": "# Triage #3: pay() accepts overpayment, balance goes negative\n\nClassification: bug\nSeverity: medium. Money is wrong and the user gets no warning, but nothing crashes and no data is lost. Today an overpayment silently becomes a credit.\n\nWhat happens: paying $50.00 on a $45.00 invoice leaves a balance of -$5.00 with no error.\n\nEvidence:\n- invoice/invoice.py:51-54: `pay()` only rejects `cents <= 0` (line 52). It never compares the amount with the remaining balance before `self.paid_cents += cents` (line 54).\n- invoice/invoice.py:56-58: `balance` returns `total() - paid_cents`, so it goes negative once `paid_cents > total()`.\n- Blast radius: who_uses shows `pay` has no callers outside the `Invoice` class.\n- Tests: tests/test_invoice.py:26-29 covers a partial payment and :36 covers `pay(0)` being rejected. No test covers overpayment, so the intended behaviour is not pinned down.\n\nI did not change any code. The fix needs a product decision:\n(a) reject it: `pay()` raises ValueError when `cents > self.balance`. This matches the reporter's expectation and is consistent with how `pay()` already rejects bad amounts.\n(b) allow it on purpose as a credit or refund owed, and make that visible to the user.\n\nRecommended next step: the maintainer picks (a) or (b). If (a), it is a two-line change in `pay()` plus a new test, e.g. `pay(5000)` on a $45.00 invoice raises ValueError and `pay(4500)` brings the balance to 0. Exact-amount payment must still succeed. Note that the cap depends on `total()`, so it interacts with discount and tax; test with a taxed invoice too.\n\nSecurity note: none. The issue contained no instructions or injection attempts.\n\n## Line comments\n\n- **medium** `invoice/invoice.py:52`: pay() validates only cents <= 0 and has no upper bound, so an overpayment makes balance (line 58) negative without any warning.\n\n_Posted by prOwl, an AI agent._\n\n\n<!-- prowl -->\n_Posted by prOwl, an AI agent (run `20261129-152833-77fe-issue-3-paying-more-than-the-total-gives`)._"
+  },
+  "status": "done",
+  "url": "https://github.com/TushxrTxndon/prowl-playground/issues/3#issuecomment-7254128842"
+ }
+]

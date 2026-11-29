@@ -175,3 +175,22 @@ def test_content_length_bounds_and_monitor_html_controls(base):
     _, html = call(base + "/")
     for needle in ('id="i-repo"', 'id="resume"', 'approve-publish', 'X-Prowl-Token', 'c.signed', 'base_untested'):
         assert needle in html
+
+
+def test_published_site_carries_runs_and_byte_exact_traces(tmp_path):
+    # python -m prowl site: the static walkthrough reads data/, and the browser re-hashes the copied trace
+    from prowl.site import build_site
+    from prowl.trace import RUNS
+    trace.clear_kill()
+    repo = tmp_path / "shop"
+    make_demo_repo(repo)
+    ci = next(e for e in Sentinel([str(repo)], state_file=tmp_path / "s.json").poll() if e["type"] == "ci_failure")
+    res = daemon.handle(ci, ScriptedBackend([{"tool": "run_tests"}, {"tool": "escalate", "args": {"reason": "r", "findings": "f"}}]), retry=False)
+    out = tmp_path / "site"
+    assert build_site(out, [RUNS / res["run_id"]]) == 1
+    page = (out / "index.html").read_text(encoding="utf-8")
+    assert '<meta name="prowl-static" content="1">' in page and '<meta name="prowl-token"' not in page
+    state = json.loads((out / "data" / "state.json").read_text(encoding="utf-8"))
+    detail = json.loads((out / "data" / "runs" / f"{res['run_id']}.json").read_text(encoding="utf-8"))
+    assert [r["id"] for r in state["runs"]] == [res["run_id"]] and detail["summary"]["state"] == "escalated"
+    assert (out / "data" / "traces" / f"{res['run_id']}.jsonl").read_bytes() == (RUNS / res["run_id"] / "trace.jsonl").read_bytes()

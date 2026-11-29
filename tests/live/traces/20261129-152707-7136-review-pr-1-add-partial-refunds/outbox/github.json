@@ -1,0 +1,43 @@
+[
+ {
+  "do": "push",
+  "branch": "prowl/20261129-152707-7136-review-pr-1-add-partial-refunds-fixup",
+  "what": "push fixup branch prowl/20261129-152707-7136-review-pr-1-add-partial-refunds-fixup",
+  "status": "done"
+ },
+ {
+  "do": "api",
+  "path": "repos/TushxrTxndon/prowl-playground/pulls",
+  "what": "open a draft PR with the fixup into add-refunds",
+  "payload": {
+   "title": "Fixups for #1: Fix comment typos and trailing whitespace in Invoice.refund",
+   "head": "prowl/20261129-152707-7136-review-pr-1-add-partial-refunds-fixup",
+   "base": "add-refunds",
+   "draft": true,
+   "body": "# Fix comment typos and trailing whitespace in Invoice.refund\n\nBranch: `prowl/20261129-152707-7136-review-pr-1-add-partial-refunds-fixup`, on top of the pull request's code.\n\nComment-only tidy-up at invoice/invoice.py:57. Changes 'custmer' to 'customer' and 'payed' to 'paid', and removes a trailing space. The Python syntax tree is unchanged. After the edit, run_tests shows the same 2 failures that compare_tests already found on the merge base (half-cent rounding in tests/test_invoice.py:22 and tests/test_money.py:26). The other 8 tests pass.\n\n_Proven behaviour-identical: every changed Python file parses to the same syntax tree, and no new test failures: the same 2 test(s) already fail on the PR's own code. Pushed by prOwl, an AI agent._\n\n```diff\n--- a/invoice/invoice.py\n+++ b/invoice/invoice.py\n@@ -54,7 +54,7 @@\n         self.paid_cents += cents\n \n     def refund(self, cents: int) -> None:\n-        # give money back to the custmer once the invoice is payed \n+        # give money back to the customer once the invoice is paid\n         self.paid_cents -= cents\n \n     @property\n```\n\n\n<!-- prowl -->\n_Posted by prOwl, an AI agent (run `20261129-152707-7136-review-pr-1-add-partial-refunds`)._"
+  },
+  "status": "done",
+  "url": "https://github.com/TushxrTxndon/prowl-playground/pull/5"
+ },
+ {
+  "do": "api",
+  "path": "repos/TushxrTxndon/prowl-playground/pulls/1/reviews",
+  "what": "review PR #1: request_changes, 1 line comment(s)",
+  "payload": {
+   "commit_id": "01365a1902395c3ab195e85ebe280f88e0036413",
+   "event": "COMMENT",
+   "comments": [
+    {
+     "path": "invoice/invoice.py",
+     "line": 58,
+     "side": "RIGHT",
+     "body": "**high**: `refund()` accepts any value. When it breaks:\n- A negative amount increases `paid_cents`, so a 'refund' becomes a hidden payment.\n- Zero is a silent no-op.\n- An amount larger than `paid_cents` drives `paid_cents` below 0. `balance` (L62) then exceeds `total()`, so the customer is shown as owing more than the invoice is worth, and the system has refunded money it never took.\n\nFix: reject `cents <= 0` like `pay()` does, and reject `cents > self.paid_cents`.\n\n```suggestion\n        if cents <= 0:\n            raise ValueError(\"refund must be positive\")\n        if cents > self.paid_cents:\n            raise ValueError(\"refund exceeds amount paid\")\n        self.paid_cents -= cents\n```"
+    }
+   ],
+   "body": "**Review evidence**\n- Opened per-file patches for 1 of 2 changed files. The event also carries a diff preview.\n- PR head tests failed (10 executed).\n- Merge base tests failed (9 executed).\n- 0 failure IDs appeared only on the PR head.\n\n**Verdict: request changes**\n\n**What the PR does:** adds `Invoice.refund(cents)` at invoice/invoice.py:56-58, which subtracts `cents` from `paid_cents`. It also adds a test (+7 lines in tests/test_invoice.py).\n\n**Main problem:** `refund()` checks nothing, unlike `pay()` at L51-54, which rejects non-positive amounts. Details are in the findings.\n\n**Tests (compare_tests):**\n- PR head: 10 tests ran.\n- Merge base: 9 tests ran.\n- No failure appears only on the PR head.\n- Two failures already exist on the merge base and are not caused by this PR. Both are half-cent rounding issues in `percent_of`:\n  - tests/test_invoice.py:22 `test_tax_is_charged_after_the_discount`: expects 4703, gets 4702.\n  - tests/test_money.py:26 `test_percent_rounds_half_a_cent_up`: expects 3, gets 2.\n- These two should be handled separately.\n\n**Fixup:** I pushed a cosmetic-only commit to `prowl/20261129-152707-7136-review-pr-1-add-partial-refunds-fixup`. It changes the comment at L57 ('custmer' to 'customer', 'payed' to 'paid') and removes trailing whitespace. The syntax tree is unchanged and no new test fails.\n\n**Not reviewed:** I did not open the patch for tests/test_invoice.py, so I have not checked whether the new test covers edge cases. No repository review guidelines exist at the merge base.\n\n**Next step:** add validation to `refund()` to match `pay()`, and add tests for negative, zero and over-refund amounts.\n\nBehaviour-identical tidy-ups (formatting, comments) are on `prowl/20261129-152707-7136-review-pr-1-add-partial-refunds-fixup`, with a draft PR into this branch. Nothing was pushed to your branch.\n\n<!-- prowl -->\n_Posted by prOwl, an AI agent (run `20261129-152707-7136-review-pr-1-add-partial-refunds`)._"
+  },
+  "status": "done",
+  "note": "posted as a comment: gh api -X POST: gh: Unprocessable Entity (HTTP 422)\n{\"message\":\"Unprocessable Entity\",\"errors\":[\"Review Can not request ",
+  "url": "https://github.com/TushxrTxndon/prowl-playground/pull/1#pullrequestreview-6102376489"
+ }
+]
