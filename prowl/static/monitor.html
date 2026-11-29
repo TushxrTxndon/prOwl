@@ -177,6 +177,7 @@ pre { background: #090E17; border: 1px solid var(--rule); border-radius: 4px; pa
 </style>
 <link rel="stylesheet" href="workspace.css">
 <script src="refresh.js"></script>
+<script src="review-overview.js"></script>
 </head>
 <body class="monitor">
 <a class="skip-link" href="#run">Skip to selected run</a>
@@ -234,6 +235,7 @@ pre { background: #090E17; border: 1px solid var(--rule); border-radius: 4px; pa
       <div class="run-head"><h2 id="run-title"></h2></div>
       <div class="run-meta" id="run-meta"></div>
       <div class="gauges" id="gauges"></div>
+      <div id="review-overview"></div>
       <div class="tabs" role="tablist" aria-label="Run views">
         <button role="tab" id="tab-steps" aria-selected="true" aria-controls="panel" data-tab="steps">Steps</button>
         <button role="tab" id="tab-result" aria-selected="false" aria-controls="panel" data-tab="result">Result</button>
@@ -572,9 +574,7 @@ function stepsHtml(recs) {
       } else if (r.kind === "run_end") {
         body += `<p class="note ${lampFor(r.outcome) === "ok" ? "good" : ""}">Finished: ${esc(OUTCOME[r.outcome] || r.outcome)}${r.branch ? ` on branch <code>${esc(r.branch)}</code>` : ""}. ${r.steps} steps, ${money(r.total_cost_usd)}.</p>`;
       } else if (r.kind === "independent_verification") {
-        body += r.passed === null
-          ? `<p class="note">The re-test in a clean checkout was stopped by the kill switch. Re-test the branch before merging.</p>`
-          : `<p class="note ${r.passed ? "good" : "bad"}">Re-tested the branch in a clean checkout: ${r.passed ? "passed" : "failed, so it is marked do-not-merge"}.</p>`;
+        body += `<p class="note ${r.passed === true ? "good" : r.passed === false ? "bad" : ""}">${esc(verificationLabel(r, detail.summary.type === "pull_request"))}</p>`;
       }
     }
     if (body) html += `<li><div class="n">${n || ""}</div><div>${body}</div></li>`;
@@ -585,9 +585,9 @@ function stepsHtml(recs) {
 function resultHtml() {
   const s = detail.summary, files = detail.outbox || {}, acts = detail.github_actions || [];
   let html = "";
-  if (s.verified !== null && s.verified !== undefined)
-    html += `<div class="verify"><span class="lamp ${s.verified ? "ok" : "stop"}" aria-hidden="true"></span>${s.verified
-      ? "The fix branch passed the tests again in a clean checkout." : "The fix branch failed in a clean checkout. Do not merge it."}</div>`;
+  const verification = detail.records.find(r => r.kind === "independent_verification");
+  if (verification)
+    html += `<div class="verify"><span class="lamp ${verification.passed ? "ok" : "stop"}" aria-hidden="true"></span>${esc(verificationLabel(verification, s.type === "pull_request"))}</div>`;
   if (acts.length) {
     const pending = acts.some(a => a.status === "dry-run");
     html += `<div class="hitl"><h3>GitHub actions</h3><ul>` + acts.map(a =>
@@ -627,6 +627,9 @@ function renderRun() {
   if (!has) return;
   const s = detail.summary;
   $("run-title").textContent = s.title;
+  const overview = $("review-overview");
+  const markup = reviewOverviewHtml(detail);
+  if (overview.rendered !== markup) { overview.innerHTML = markup; overview.rendered = markup; }
   $("run-meta").innerHTML = `<span class="state"><span class="lamp ${lampFor(s.state)}" aria-hidden="true"></span>${esc(OUTCOME[s.state] || s.state)}</span>
     <span>${esc(TYPE[s.type] || s.type || "")}</span><span>${esc(s.repo || "")}</span><span>Started ${hhmm(s.started)}</span>
     <span>${esc(s.backend || "")} ${s.model ? "(" + esc(s.model) + ")" : ""}</span>`;

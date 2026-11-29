@@ -127,6 +127,17 @@ def format_evidence(evidence: dict) -> str:
     if changed is not None:
         lines.append(f"- Opened per-file patches for {evidence['patches_opened']} of {changed} changed files. "
                      "The event also carries a diff preview.")
+    if coverage := evidence.get("coverage"):
+        states = ("full", "partial", "unopened", "omitted")
+        counts = {state: sum(row["status"] == state for row in coverage) for state in states}
+        lines.append(f"- Patch coverage: {counts['full']} complete, {counts['partial']} partial, "
+                     f"{counts['unopened']} unopened, {counts['omitted']} omitted by policy.")
+        for row in [r for r in coverage if r["status"] != "full"][:10]:
+            path = row.get("path", "[protected path]").replace("\n", r"\n").replace("\r", r"\r").replace("`", "'")
+            lines.append(f"  - `{path}` · {row.get('reason', row['status'])}")
+        remaining = sum(counts[state] for state in states if state != "full") - 10
+        if remaining > 0:
+            lines.append(f"  - {remaining} more files with limited coverage.")
     for key, label in (("head", "PR head"), ("base", "Merge base")):
         result = evidence["tests"].get(key)
         if result is None:

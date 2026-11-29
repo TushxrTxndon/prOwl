@@ -29,7 +29,7 @@ prOwl accepts up to 20 rules in an 8 KiB UTF-8 file. Paths use case-sensitive Py
 
 ## Interpreting the evidence
 
-The event starts with a bounded diff preview. The complete file inventory can be paged through on demand. Binary files, lockfiles, and credential-bearing paths are marked as omitted from patch inspection. The count of per-file patches opened is a measure of tool activity. Reviewers can also see source through the event preview and file tools.
+The event starts with a bounded diff preview. The complete file inventory can be paged through on demand. Binary files, lockfiles, and credential-bearing paths are marked as omitted from patch inspection. The coverage report distinguishes complete, partial, unopened, and policy-omitted per-file patches. Overlapping pages count once, and skipped page ranges keep a patch partial. The event preview and source file reads provide additional context. A review that stops at a budget limit hands off its measured coverage and test comparison.
 
 Each anchored finding records the verbatim line from the original PR-head checkout in `review.md` and `review.json`. If the line exceeds the quote limit or fails an outbound check, the report marks the quote as omitted. A suggestion identical to the original line is rejected. A whitespace-only change can still be suggested.
 

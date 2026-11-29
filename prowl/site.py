@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 
 from .dashboard import PAGES, summarize
+from .presentation import review_overview
 from .trace import ROOT, verify_chain
 
 LIVE = ROOT / "tests" / "live" / "traces"
@@ -31,7 +32,7 @@ def _detail(d: Path) -> dict:
     gh = json.loads((box / "github.json").read_text(encoding="utf-8")) if (box / "github.json").is_file() else []
     return {"summary": summarize(d.name, recs), "records": recs, "outbox": files,
             "github_actions": gh if isinstance(gh, list) else [], "publishing": False,
-            "chain": verify_chain(d / "trace.jsonl", d.name)}
+            "chain": verify_chain(d / "trace.jsonl", d.name), "review_overview": review_overview(box, recs)}
 
 
 def build_site(out: Path = OUT, sources: list[Path] | None = None) -> int:
@@ -52,7 +53,7 @@ def build_site(out: Path = OUT, sources: list[Path] | None = None) -> int:
         runs.append(detail["summary"])
     state = {"static": True, "runs": runs, "pending": [], "sentinel": [], "killed": False, "watcher": {"alive": False}}
     (out / "data" / "state.json").write_text(json.dumps(state, default=str), encoding="utf-8")
-    for asset in ("workspace.css", "refresh.js"):
+    for asset in ("workspace.css", "refresh.js", "review-overview.js"):
         shutil.copyfile(PAGES["/walkthrough"].with_name(asset), out / asset)
     html = PAGES["/walkthrough"].read_text(encoding="utf-8")
     (out / "index.html").write_text(html.replace('<meta name="prowl-token" content="">', '<meta name="prowl-static" content="1">', 1),

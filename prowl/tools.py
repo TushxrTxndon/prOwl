@@ -756,7 +756,7 @@ class Workspace:
         self._baseline: tuple[int | None, set[str]] | None = None
         self._commentable: dict[str, set[int]] | None = None
         self._review_changes: dict[str, review.Change] | None = None
-        self._review_patches: set[str] = set()
+        self._review_patches: dict[str, tuple[int, list[tuple[int, int]]]] = {}
         self._review_base_tests: tuple[int | None, int, set[str]] | None = None
         self._review_head_tests: tuple[int | None, int, set[str]] | None = None
         self.most_tests = 0  # the largest suite seen this run: a "fix" that runs fewer tests deselected some
@@ -792,7 +792,9 @@ class Workspace:
         return self._review_changes
 
     def _review_page(self, text: str, offset: int, tag: str) -> str:
-        text = review.redact_credentials(text)
+        return self._page(review.redact_credentials(text), offset, tag)[0]
+
+    def _page(self, text: str, offset: int, tag: str) -> tuple[str, int]:
         if type(offset) is not int or offset < 0 or offset > len(text):
             raise ValueError("offset must be within the requested text")
         tail = text[offset:offset + self._room]
@@ -802,7 +804,7 @@ class Workspace:
         else:
             page = tail
         self.seen.append(tail)
-        return fence(tag, page)
+        return fence(tag, page), offset + len(tail)
 
     def review_changes(self, offset: int = 0, section: str = "files") -> str:
         changes = self._pull_request_changes()
@@ -823,10 +825,18 @@ class Workspace:
             raise ValueError("path must be a file in review_changes")
         if change.omission:
             return f"Patch unavailable ({change.omission})."
-        text = review.patch(self.repo, self.review_base, self.ref, [path])
-        page = self._review_page(text, offset, "diff")
-        if text:
-            self._review_patches.add(path)
+        text = review.redact_credentials(review.patch(self.repo, self.review_base, self.ref, [path]))
+        page, end = self._page(text, offset, "diff")
+        if end > offset:
+            size, ranges = self._review_patches.setdefault(path, (len(text), []))
+            # Merge overlapping pages. A request for the last page alone leaves a gap.
+            merged: list[tuple[int, int]] = []
+            for start, stop in sorted([*ranges, (offset, end)]):
+                if merged and start <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(stop, merged[-1][1]))
+                else:
+                    merged.append((start, stop))
+            self._review_patches[path] = size, merged
         return page
 
     def compare_tests(self, offset: int = 0) -> str:
@@ -866,8 +876,25 @@ class Workspace:
         if self._review_base_tests is not None:
             tests["base"] = self._review_base_tests[:2]
         failures = self._new_test_failures()
+        coverage = []
+        untrusted = self._untrusted_text() if self._review_changes else ""
+        for path, change in (self._review_changes or {}).items():
+            # Paths are untrusted too. Apply the same outbound policy as finding paths.
+            safe_path, hits = guard.redact_echoes(review.redact_credentials(path), untrusted)
+            if hits or safe_path != path or change.omission == "protected path" or review.safe_source_line(path) is None:
+                coverage.append({"status": "omitted", "reason": "protected path"})
+                continue
+            if change.omission:
+                coverage.append({"path": path, "status": "omitted", "reason": change.omission})
+                continue
+            size, ranges = self._review_patches.get(path, (0, []))
+            status = "full" if size and ranges == [(0, size)] else "partial" if ranges else "unopened"
+            coverage.append({"path": path, "status": status})
         return {"files_changed": len(self._review_changes) if self._review_changes is not None else None,
-                "patches_opened": len(self._review_patches), "tests": tests,
+                "patches_opened": len(self._review_patches), "coverage": coverage, "tests": tests,
+                "failure_counts": {side: len(result[2]) for side, result in (
+                    ("head", self._review_head_tests), ("base", self._review_base_tests)
+                ) if result is not None and (result[0] == 0 or result[0] == 1 and result[2])},
                 "new_failures": len(failures) if failures is not None else None}
 
     def list_files(self, path: str = ".") -> str:

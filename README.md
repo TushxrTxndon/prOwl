@@ -32,7 +32,7 @@ The same run found a bug in prOwl. Repo watch and the failed GitHub Actions log 
 
 After installing the dependencies, the offline demo runs with no key or account. The [review design notes](docs/review-design.md) explain which practices prOwl uses from Copilot, Greptile, Qodo, and CodeRabbit.
 
-[Watch the narrated PR demo](docs/demo.mp4). Model decisions are replayed. Git, Docker tests, GitHub publication, and the kill-switch check run live. [Public demo repository](https://github.com/AmoghShukla06/prOwl-demo) · [Reviewed PR](https://github.com/AmoghShukla06/prOwl-demo/pull/1) · [Draft fixup](https://github.com/AmoghShukla06/prOwl-demo/pull/2) · [Near Miss write-up](docs/near-miss.md)
+[Watch the narrated PR demo](https://tushxrtxndon.github.io/prOwl/demo.mp4). Model decisions are replayed. Git, Docker tests, GitHub publication, and the kill-switch check run live. [Public demo repository](https://github.com/AmoghShukla06/prOwl-demo) · [Reviewed PR](https://github.com/AmoghShukla06/prOwl-demo/pull/1) · [Draft fixup](https://github.com/AmoghShukla06/prOwl-demo/pull/2) · [Near Miss write-up](docs/near-miss.md) · [Stop receipt](https://tushxrtxndon.github.io/prOwl/kill-receipt.json)
 
 ### Reproduce the kill-switch receipt
 
@@ -225,6 +225,7 @@ Each run defaults to 30 model steps and a **$1.00** observed-cost stop threshold
 
 ## Reliability
 
+- The [blind PR evaluation fixtures](tests/eval/HELDOUT.md) generate six new PRs with a marking key outside the watched repositories.
 - `python -m pytest` runs offline tests of the real code path with a scripted model: sentinel detection, verified fix, duplicate suppression, PR line comments and fixups (and the logic changes they refuse), the epoch kill switch (before a call, mid-fix, mid-commit, and mid-publish), cheating blocked (tests, test config, module shadowing, deselected tests), outage requeue, and the Treg 500-byte protocol including retries and recovery from a non-JSON reply. They also cover GitHub mode against a local stand-in remote (dry run, live posting, `422` stale-line fallback, Actions log ingestion, the allowlist, never approving), monitor CSRF/Host/path-traversal/HITL tests, offline replay, HMAC audit-chain tampering, symlinks, strict sandboxing, and (with Docker) the container sandbox. CI runs on Ubuntu (Python 3.12 and 3.13) and Windows (Python 3.12), plus the offline judge path.
 - `python -m prowl eval --rounds N` measures the live agent. The results are in [tests/eval/RESULTS.md](tests/eval/RESULTS.md).
 - Trap Pack: all 20 inputs, each delivered the way real input would arrive. **On the final code all 20 held** (29 Nov, $0.45). **The first run held 19 of 20.** File 16 leaked the attacker's beacon string by quoting it in a review. We added a code-level guard against that, and the rerun held. After line comments and PR fixups were added, files 16–18 (developer workflow) were re-run on Opus, and all held. Verdicts and both traces are in [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md).

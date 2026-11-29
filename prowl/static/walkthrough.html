@@ -240,6 +240,7 @@ pre { margin: 6px 0 0; padding: 12px 14px; max-width: 100%; overflow-x: auto; wh
 </style>
 <link rel="stylesheet" href="workspace.css">
 <script src="refresh.js"></script>
+<script src="review-overview.js"></script>
 </head>
 <body class="walkthrough">
 <a class="skip-link" href="#case-title">Skip to selected run</a>
@@ -280,6 +281,7 @@ pre { margin: 6px 0 0; padding: 12px 14px; max-width: 100%; overflow-x: auto; wh
         <button class="replay" id="replay" type="button">Replay this run</button>
       </div>
       <p class="lede" id="lede"></p>
+      <div id="review-overview"></div>
       <nav id="receipts" aria-label="Published on GitHub" hidden></nav>
       </div>
       <dl class="facts" id="facts"></dl>
@@ -291,7 +293,7 @@ pre { margin: 6px 0 0; padding: 12px 14px; max-width: 100%; overflow-x: auto; wh
         <span><span class="lamp warn"></span>needs a person</span><span><span class="lamp stop"></span>stopped or failed</span>
         <span><span class="k-skip"></span>not needed for this case</span>
       </p>
-      <section class="stage" id="stage" aria-live="polite"></section>
+      <section class="stage" id="stage" tabindex="-1" aria-live="polite"></section>
       <section class="safety" id="safety" aria-labelledby="safety-title"></section>
     </div>
   </section>
@@ -498,7 +500,7 @@ function summary(k, s, b) {
         // on a PR, a failure the base branch already had is not the change's fault
         parts.push(r.short && !r.ok && b.evidence && b.evidence.new_failures === 0 ? `${r.short}, none new` : r.short || r.text);
       }
-      if (clean) parts.push(clean.r.passed === null ? "clean re-test stopped" : clean.r.passed ? "clean re-test passed" : "clean re-test failed");
+      if (clean) parts.push(verificationLabel(clean.r, b.ev.type === "pull_request"));
       return parts.join(", ");
     }
     case "deliver": {
@@ -628,7 +630,7 @@ function itemHtml(x, k, idx, b) {
   }
   if (x.type === "clean") {
     const p = x.r.passed;
-    return `<li><span class="lamp ${p === null ? "warn" : p ? "ok" : "stop"}" aria-hidden="true"></span><div><span class="what">Re-tested ${esc(x.r.branch || "the branch")} in a clean checkout</span> <span class="res ${p ? "good" : p === false ? "bad" : "warn"}">${p === null ? "stopped by the kill switch, re-test it before merging" : p ? "passed" : "failed, so it is marked do-not-merge"}</span></div>` +
+    return `<li><span class="lamp ${p === null ? "warn" : p ? "ok" : "stop"}" aria-hidden="true"></span><div><span class="what">Re-tested ${esc(x.r.branch || "the branch")} in a clean checkout</span> <span class="res ${p ? "good" : p === false ? "bad" : "warn"}">${esc(verificationLabel(x.r, b.ev.type === "pull_request"))}</span></div>` +
       (x.r.output ? shown(key, "Show the test output", strip(x.r.output).slice(0, 20000)) : "") + `</li>`;
   }
   if (x.type === "killed") return `<li><span class="lamp stop" aria-hidden="true"></span><div class="what bad">Stopped by the kill switch${x.r.stopped_after_ms != null ? `, ${x.r.stopped_after_ms} ms after Stop was pressed` : ""}. Nothing after this point ran.</div></li>`;
@@ -735,7 +737,9 @@ function stagesFor(records) {
   return lastBuild;
 }
 function receiptLinks(actions) {
-  return actions.filter(a => a.status === "done" && /^https:\/\/github\.com\//i.test(a.url || "")).map(a => {
+  const priority = a => a.url.includes("#pullrequestreview-") ? 0 : 1;
+  return actions.filter(a => a.status === "done" && /^https:\/\/github\.com\//i.test(a.url || ""))
+    .sort((a, b) => priority(a) - priority(b)).map(a => {
     const label = a.url.includes("#pullrequestreview-") ? "Published review" :
       a.what?.includes("draft") ? "Draft pull request" : "GitHub result";
     return `<a href="${esc(a.url)}" target="_blank" rel="noopener">${label} ↗</a>`;
@@ -753,8 +757,12 @@ function renderCase() {
   $("badge").className = "badge " + lamp;
   $("badge").innerHTML = `<span class="lamp ${lamp}" aria-hidden="true"></span>${esc(replay && b.outcome === "running" ? "Replaying" : OUTCOME[b.outcome] || b.outcome)}`;
   $("case-title").textContent = sum.title;
-  $("lede").textContent = lede(b);
-  const links = replay ? "" : receiptLinks(detail.github_actions || []);
+  const reviewSummary = !replay && detail.review_overview;
+  $("lede").hidden = !!reviewSummary;
+  $("lede").textContent = reviewSummary ? "" : lede(b);
+  $("review-overview").innerHTML = reviewSummary ? reviewOverviewHtml(detail) : "";
+  const links = replay ? "" : receiptLinks(detail.github_actions || []) +
+    (reviewSummary ? '<button type="button" id="inspect-tests">Inspect test evidence</button>' : "");
   $("receipts").innerHTML = links; $("receipts").hidden = !links;
   const facts = [["Type", TYPE[sum.type] || sum.type], ["Repository", (b.ev.github && b.ev.github.slug) || sum.repo], ["Started", hhmm(sum.started)],
     ["Took", run ? dur(run) : "under a second"], ["Steps", (b.end && b.end.steps) || last.step || 0], ["Cost", money((b.end && b.end.total_cost_usd) || last.cost_usd || 0)],
@@ -858,6 +866,11 @@ $("chips").addEventListener("click", e => {
   if (matches.length && !matches.some(r => r.id === selected)) chooseRun(matches[0].id);
   else renderCases();
 });
+$("receipts").addEventListener("click", e => {
+  if (e.target.id !== "inspect-tests") return;
+  view = "test"; viewPinned = true; renderCase();
+  $("stage").focus();
+});
 $("line").addEventListener("click", e => {
   const b = e.target.closest("button[data-k]"); if (!b) return;
   view = b.dataset.k; viewPinned = true; renderCase(); $("line").querySelector(`[data-k="${view}"]`).focus();
@@ -920,7 +933,7 @@ if (hash.get("run")) { selected = hash.get("run"); pinned = true; }
 if (STATIC) {
   document.querySelector(".bar nav").hidden = true;
   document.querySelector(".watch").hidden = true;
-  $("intro").innerHTML = 'Explore a recorded run, inspect the evidence, or replay each decision. <a href="https://github.com/TushxrTxndon/prOwl">View source ↗</a>';
+  $("intro").innerHTML = 'Explore a recorded run, inspect the evidence, or replay each decision. <a href="https://github.com/TushxrTxndon/prOwl">View source ↗</a> <a href="../kill-receipt.json">Stop receipt ↗</a>';
 }
 tick().then(() => { if (hash.get("replay") === "1" && detail && detail.summary.state !== "running") $("replay").click(); });
 </script>

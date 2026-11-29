@@ -558,6 +558,10 @@ def _publish(event: dict, res: dict, gh: GitHub | None, live: bool | None, run_e
                     except GitHubError as e:
                         out = _post_review_with_fallbacks(gh, event, a, e, run_epoch)
                     a["url"] = (out or {}).get("html_url")
+                    if a["path"].endswith("/reviews") and (state := (out or {}).get("state")) in {
+                        "COMMENTED", "CHANGES_REQUESTED",
+                    }:
+                        a["review_state"] = state
                 a.pop("delivery")
             a["status"] = "done" if live else "dry-run"
             if live:

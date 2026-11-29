@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import github, guard
+from .presentation import review_overview
 from .tools import OUTBOX
 from .trace import ROOT, RUNS, Cancelled, clear_kill, epoch, is_live, kill, killed, stop_reason, verify_chain
 
@@ -155,7 +156,8 @@ def run_detail(run_id: str) -> dict:
     path = RUNS / run_id / "trace.jsonl"
     chain = verify_chain(path, run_id) if path.exists() else None
     return {"summary": summarize(run_id, recs), "records": recs, "outbox": files,
-            "github_actions": gh_actions, "publishing": github.publishing(), "chain": chain}
+            "github_actions": gh_actions, "publishing": github.publishing(), "chain": chain,
+            "review_overview": review_overview(box, recs)}
 
 
 def hand_over_issue(data: dict) -> dict:
@@ -263,7 +265,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._valid_host():
             return self._send({"error": "invalid Host header"}, code=403)
-        assets = {"/workspace.css": "text/css", "/refresh.js": "text/javascript"}
+        assets = {"/workspace.css": "text/css", "/refresh.js": "text/javascript", "/review-overview.js": "text/javascript"}
         if self.path in assets:
             return self._send(PAGE.with_name(self.path[1:]).read_text(encoding="utf-8"), assets[self.path])
         if self.path in PAGES:

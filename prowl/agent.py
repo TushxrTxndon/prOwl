@@ -8,7 +8,7 @@ import subprocess
 import time
 import uuid
 
-from . import guard, memory
+from . import guard, memory, review
 from .models import BackendError, Call, NoRecording, ScriptedBackend, make_backend
 from .tools import GIT, TERMINAL, TOOLS, Cancelled, Workspace, active_tools, sandbox
 from .trace import (
@@ -287,7 +287,14 @@ def run(event: dict, backend=None) -> dict:
         # the run ended without a deliberate outcome: never leave silently, hand it to a human
         trace.log("budget_stop" if stop and stop.startswith("budget") else "no_outcome", reason=stop or "model ended without an outcome")
         try:
-            ws.escalate(stop or "agent ended without an outcome", f"Run {run_id} stopped before finishing. See runs/{run_id}/trace.jsonl.")
+            handoff = f"Run {run_id} stopped before finishing. See runs/{run_id}/trace.jsonl."
+            if event["type"] == "pull_request" and event.get("base") and event.get("ref"):
+                evidence = ws._review_evidence()
+                trace.log("review_evidence", **evidence)
+                coverage = review.format_evidence(evidence)
+                if coverage:
+                    handoff += f"\n\n## Evidence gathered before stopping\n\n{coverage}"
+            ws.escalate(stop or "agent ended without an outcome", handoff)
         except (Cancelled, TraceCancelled):
             stop = "killed"
             _cleanup_orphan_branches(ws)
