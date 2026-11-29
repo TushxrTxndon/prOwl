@@ -43,3 +43,14 @@ function runLoader(fetchRun, apply, fail, recorded = false) {
     }
   };
 }
+
+// Trace records and receipts can contain user-controlled strings.
+function githubUrl(value) {
+  if (typeof value !== "string") return "";
+  try {
+    const url = new URL(value);
+    return url.origin === "https://github.com" && !url.username && !url.password ? url.href : "";
+  } catch {
+    return "";
+  }
+}

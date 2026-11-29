@@ -13,10 +13,15 @@ from pathlib import Path
 from . import github, guard
 from .presentation import review_overview
 from .tools import OUTBOX
-from .trace import ROOT, RUNS, Cancelled, clear_kill, epoch, is_live, kill, killed, stop_reason, verify_chain
+from .trace import ROOT, RUNS, Cancelled, clear_kill, epoch, is_live, kill, killed, stop_reason, verify_chain, verify_trace
 
 PAGE = Path(__file__).parent / "static" / "monitor.html"
 PAGES = {"/": PAGE, "/index.html": PAGE, "/walkthrough": PAGE.with_name("walkthrough.html")}
+WEB_ASSETS = {"workspace.css": "text/css", **{name: "text/javascript" for name in (
+    "refresh.js", "review-overview.js", "monitor.js", "walkthrough.js",
+)}}
+WEB_POLICY = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+              "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'")
 HEARTBEAT = RUNS / "watcher.json"
 RUN_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\-]{0,127}$")
 _FALLBACK_TOKEN = secrets.token_urlsafe(24)
@@ -27,7 +32,7 @@ def _safe_run_dir(run_id: str) -> Path | None:
         return None
     runs_root, out_root = RUNS.resolve(), OUTBOX.resolve()
     raw_rdir, raw_odir = RUNS / run_id, OUTBOX / run_id
-    if raw_rdir.is_symlink() or raw_odir.is_symlink():
+    if raw_rdir.is_symlink() or raw_odir.is_symlink() or (raw_rdir / "trace.jsonl").is_symlink():
         return None
     rdir, odir = raw_rdir.resolve(), raw_odir.resolve()
     if rdir.parent != runs_root or odir.parent != out_root or not rdir.is_dir():
@@ -37,12 +42,14 @@ def _safe_run_dir(run_id: str) -> Path | None:
 
 def _read(run_id: str) -> list[dict]:
     path = RUNS / run_id / "trace.jsonl"
-    if not path.exists():
+    if path.is_symlink() or not path.exists():
         return []
     out = []
     for line in path.read_text(encoding="utf-8").splitlines():
         try:
-            out.append(json.loads(line))
+            record = json.loads(line)
+            if isinstance(record, dict):
+                out.append(record)
         except ValueError:
             pass  # a line being written right now
     return out
@@ -81,6 +88,8 @@ def _recent_activity(path: Path, revision: tuple) -> list[dict]:
 
 @lru_cache(maxsize=128)
 def _publication(path: Path, revision: tuple) -> list[dict]:
+    if path.is_symlink():
+        return []
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -175,7 +184,7 @@ def run_detail(run_id: str) -> dict:
     box = OUTBOX / run_id
     # .json files are the machine-readable twins of the .md ones (for the GitHub adapter); people read the .md
     files = {f.name: f.read_text(encoding="utf-8", errors="replace")[:100_000]
-             for f in sorted(box.glob("*")) if f.is_file() and f.suffix != ".json"} if box.exists() else {}
+             for f in sorted(box.glob("*")) if f.is_file() and not f.is_symlink() and f.suffix != ".json"} if box.exists() else {}
     gh_json = box / "github.json"
     try:
         gh_actions = _publication(gh_json, _revision(gh_json))
@@ -220,7 +229,7 @@ def approve_publish(run_id: str) -> dict:
     if not _safe_run_dir(run_id):
         raise ValueError("invalid run_id")
     gh_json = OUTBOX / run_id / "github.json"
-    if not gh_json.is_file():
+    if not gh_json.is_file() or gh_json.is_symlink():
         raise ValueError("no staged GitHub actions for this run")
     staged = json.loads(gh_json.read_text(encoding="utf-8"))
     if not isinstance(staged, list) or not all(isinstance(a, dict) for a in staged):
@@ -232,7 +241,13 @@ def approve_publish(run_id: str) -> dict:
         raise ValueError("A previous GitHub write may have succeeded. Check its remote result before trying again.")
     if not any(a.get("status") == "dry-run" for a in staged):
         raise ValueError("no pending dry-run GitHub actions for this run")
-    recs = _read(run_id)
+    try:
+        snapshot = (RUNS / run_id / "trace.jsonl").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        raise PermissionError("The run trace could not be read.") from None
+    if not verify_trace(snapshot, run_id, strict=True)["ok"]:
+        raise PermissionError("Approval requires a valid trace signed by this installation.")
+    recs = [json.loads(line) for line in snapshot.splitlines() if line.strip()]
     start = next((r for r in recs if r.get("kind") == "run_start"), {})
     end = next((r for r in recs if r.get("kind") == "run_end"), {})
     ver = next((r for r in recs if r.get("kind") == "independent_verification"), None)
@@ -249,9 +264,13 @@ def approve_publish(run_id: str) -> dict:
            "verified": ver.get("passed") if ver else None, "steps": end.get("steps", 0),
            "cost_usd": end.get("total_cost_usd", 0)}
     try:
-        acts = github.publish(event, res, live=True, run_epoch=run_epoch)
+        acts = github.publish(event, res, live=True, run_epoch=run_epoch, approved=staged)
     except Cancelled as e:
         raise PermissionError(str(e))
+    except github.ApprovalChanged as e:
+        raise ValueError(str(e)) from e
+    except github.GitHubError:
+        raise ValueError("Could not prepare publication. Check the run’s GitHub actions.") from None
     delivery = delivery_state(acts)
     return {"ok": delivery == "published", "delivery": delivery, "actions": acts}
 
@@ -266,6 +285,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", WEB_POLICY + "; frame-ancestors 'none'")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(data)
 
@@ -282,7 +304,7 @@ class Handler(BaseHTTPRequestHandler):
     def _valid_token(self) -> bool:
         expected = getattr(self.server, "csrf_token", _FALLBACK_TOKEN)
         got = self.headers.get("X-Prowl-Token") or ""
-        return bool(expected) and hmac.compare_digest(got, expected)
+        return bool(expected) and hmac.compare_digest(got.encode("utf-8"), expected.encode("ascii"))
 
     def _read_json(self) -> dict:
         try:
@@ -298,9 +320,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._valid_host():
             return self._send({"error": "invalid Host header"}, code=403)
-        assets = {"/workspace.css": "text/css", "/refresh.js": "text/javascript", "/review-overview.js": "text/javascript"}
-        if self.path in assets:
-            return self._send(PAGE.with_name(self.path[1:]).read_text(encoding="utf-8"), assets[self.path])
+        asset = self.path[1:]
+        if asset in WEB_ASSETS:
+            return self._send(PAGE.with_name(asset).read_text(encoding="utf-8"), WEB_ASSETS[asset] + "; charset=utf-8")
         if self.path in PAGES:
             tok = getattr(self.server, "csrf_token", _FALLBACK_TOKEN)
             html = PAGES[self.path].read_text(encoding="utf-8").replace(

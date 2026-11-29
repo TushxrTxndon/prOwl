@@ -312,7 +312,12 @@ def verify_chain(path: Path, run_id: str | None = None, strict: bool = False) ->
     """Recompute the hash chain (and HMAC signatures when present).
     Returns {"ok", "records", "status", "bad_line", "signed"}.
     status: "intact", "broken" (a line was edited, removed, reordered, or forged), "unchained", or "empty"."""
-    lines = [l for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    return verify_trace(path.read_text(encoding="utf-8"), run_id, strict)
+
+
+def verify_trace(text: str, run_id: str | None = None, strict: bool = False) -> dict:
+    """Verify an in-memory snapshot so callers can use the exact records they checked."""
+    lines = [line for line in text.splitlines() if line.strip()]
     if not lines:
         return {"ok": False, "records": 0, "status": "empty", "bad_line": None, "signed": False}
     try:
@@ -349,7 +354,7 @@ def verify_chain(path: Path, run_id: str | None = None, strict: bool = False) ->
         if key is None:  # signed on another machine (e.g. committed evidence): the chain checks out, signatures can't be checked here
             return {"ok": False, "records": len(lines), "status": "unverified", "bad_line": None, "head": expected, "signed": False}
         for n, rec in enumerate(parsed, 1):
-            if not hmac.compare_digest(rec["sig"], _record_sig(rec, key)):
+            if not hmac.compare_digest(rec["sig"].encode("utf-8"), _record_sig(rec, key).encode("ascii")):
                 return {"ok": False, "records": len(lines), "status": "broken", "bad_line": n, "signed": False}
     ok = signed if strict else True
     return {"ok": ok, "records": len(lines), "status": "intact", "bad_line": None, "head": expected, "signed": signed}

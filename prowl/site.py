@@ -6,7 +6,7 @@ import re
 import shutil
 from pathlib import Path
 
-from .dashboard import PAGES, summarize
+from .dashboard import PAGES, WEB_ASSETS, WEB_POLICY, summarize
 from .presentation import review_overview
 from .trace import ROOT, verify_chain
 
@@ -53,10 +53,11 @@ def build_site(out: Path = OUT, sources: list[Path] | None = None) -> int:
         runs.append(detail["summary"])
     state = {"static": True, "runs": runs, "pending": [], "sentinel": [], "killed": False, "watcher": {"alive": False}}
     (out / "data" / "state.json").write_text(json.dumps(state, default=str), encoding="utf-8")
-    for asset in ("workspace.css", "refresh.js", "review-overview.js"):
+    for asset in WEB_ASSETS.keys() - {"monitor.js"}:
         shutil.copyfile(PAGES["/walkthrough"].with_name(asset), out / asset)
     html = PAGES["/walkthrough"].read_text(encoding="utf-8")
-    (out / "index.html").write_text(html.replace('<meta name="prowl-token" content="">', '<meta name="prowl-static" content="1">', 1),
-                                    encoding="utf-8", newline="\n")
+    markers = f'<meta name="prowl-static" content="1">\n<meta http-equiv="Content-Security-Policy" content="{WEB_POLICY}">'
+    (out / "index.html").write_text(html.replace('<meta name="prowl-token" content="">', markers, 1),
+                                   encoding="utf-8", newline="\n")
     (out / ".nojekyll").write_text("", encoding="utf-8")
     return len(runs)

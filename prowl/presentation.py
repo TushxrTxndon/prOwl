@@ -10,8 +10,9 @@ def review_overview(box: Path, records: list[dict]) -> dict | None:
     if event.get("type") != "pull_request":
         return None
 
+    source = box / "review.json"
     try:
-        data = json.loads((box / "review.json").read_text(encoding="utf-8"))
+        data = None if source.is_symlink() else json.loads(source.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = None
     evidence = next((row for row in reversed(records) if row["kind"] == "review_evidence"), {})

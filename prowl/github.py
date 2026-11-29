@@ -50,6 +50,10 @@ class ReviewPreflightError(GitHubError):
     """Current snapshot could not be confirmed before issuing a GitHub write."""
 
 
+class ApprovalChanged(GitHubError):
+    """The generated actions no longer match the staged approval."""
+
+
 def _command(cmd: list[str], timeout: int, data: str | None = None,
              run_epoch: int | None = None) -> subprocess.CompletedProcess:
     active_epoch = epoch() if run_epoch is None else run_epoch
@@ -373,6 +377,8 @@ class GitHubWatcher:
 # ------------------------------------------------------------------------------------------------ outbound
 def _read(box: Path, name: str) -> str:
     p = box / name
+    if p.is_symlink():
+        raise GitHubError("GitHub publication artifacts must be regular files")
     return p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
 
 
@@ -525,17 +531,19 @@ def _post_review_with_fallbacks(gh: GitHub, event: dict, act: dict, err: GitHubE
     guard.check_github_call(slug, act["path"], new_payload)
     _require_current_pr(gh, event)
     assert_live(run_epoch, act["what"])
+    result = gh.post(act["path"], new_payload, run_epoch=run_epoch)
     act["payload"] = new_payload
     act["note"] = "; ".join(notes)
-    return gh.post(act["path"], new_payload, run_epoch=run_epoch)
+    return result
 
 
-def publish(event: dict, res: dict, gh: GitHub | None = None, live: bool | None = None, run_epoch: int | None = None) -> list[dict]:
+def publish(event: dict, res: dict, gh: GitHub | None = None, live: bool | None = None,
+            run_epoch: int | None = None, *, approved: list[dict] | None = None) -> list[dict]:
     """Carry out plan(): live when publishing is enabled, otherwise a dry run that only records the plan."""
     run_epoch = epoch() if run_epoch is None else run_epoch
     box = OUTBOX / res["run_id"]
     with _file_lock(RUNS / res["run_id"] / "publish.lock", local_lock=_PUBLISH_LOCK):
-        return _publish(event, res, gh, live, run_epoch, box)
+        return _publish(event, res, gh, live, run_epoch, box, approved)
 
 
 def _restore_publication(box: Path, acts: list[dict]) -> None:
@@ -557,8 +565,19 @@ def _restore_publication(box: Path, acts: list[dict]) -> None:
             act.update(status="failed: delivery uncertain after restart; check GitHub before trying again", delivery="unknown")
 
 
-def _publish(event: dict, res: dict, gh: GitHub | None, live: bool | None, run_epoch: int, box: Path) -> list[dict]:
+def _publish(event: dict, res: dict, gh: GitHub | None, live: bool | None, run_epoch: int, box: Path,
+             approved: list[dict] | None) -> list[dict]:
     acts = plan(event, res)
+    if approved is not None:
+        keys = ("do", "path", "branch", "what", "payload")
+        intents = [tuple(a.get(k) for k in keys) for a in acts]
+        staged = [tuple(a.get(k) for k in keys) for a in approved]
+        # Completed fallback reviews may have a different wire payload. Only compare pending intent.
+        if len(intents) != len(staged) or any(
+            current != expected for current, expected, action in zip(intents, staged, approved)
+            if action.get("status") != "done"
+        ):
+            raise ApprovalChanged("Staged actions changed. Regenerate the review before approving.")
     if not acts:
         return []
     _restore_publication(box, acts)

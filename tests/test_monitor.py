@@ -137,7 +137,7 @@ def test_resume_and_hitl_approve_endpoints(base, tmp_path, monkeypatch):
     called = []
     monkeypatch.setattr(
         "prowl.github.publish",
-        lambda ev, r, live=True, run_epoch=None: called.append((ev, r, live, run_epoch)) or [{"status": "done", "what": "open"}],
+        lambda ev, r, live=True, run_epoch=None, approved=None: called.append((ev, r, live, run_epoch)) or [{"status": "done", "what": "open"}],
     )
 
     st, detail = call(base + "/api/run?id=" + run_res["run_id"])
@@ -164,6 +164,17 @@ def test_resume_and_hitl_approve_endpoints(base, tmp_path, monkeypatch):
     )
     assert call(base + "/api/approve", {"run_id": run_res["run_id"]})[0] == 400
 
+    receipt = box / "github.json"
+    receipt.write_text(receipt.read_text(encoding="utf-8").replace('"done"', '"dry-run"'), encoding="utf-8")
+    path = trace.RUNS / run_res["run_id"] / "trace.jsonl"
+    rows = path.read_text(encoding="utf-8").splitlines()
+    record = json.loads(rows[-1])
+    record["sig"] = "invalid signature"
+    rows[-1] = json.dumps(record)
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    status, refused = call(base + "/api/approve", {"run_id": run_res["run_id"]})
+    assert status == 403 and "valid trace signed" in refused["error"]
+
 
 def test_content_length_bounds_and_monitor_html_controls(base):
     import http.client
@@ -182,9 +193,16 @@ def test_content_length_bounds_and_monitor_html_controls(base):
     conn.close()
     assert resp.status == 400
 
-    _, html = call(base + "/")
-    for needle in ('id="i-repo"', 'id="resume"', 'approve-publish', 'X-Prowl-Token', 'c.signed', 'base_untested'):
-        assert needle in html
+    with urllib.request.urlopen(base + "/") as response:
+        html = response.read().decode()
+        assert "script-src 'self'" in response.headers["Content-Security-Policy"]
+        assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert 'id="i-repo"' in html and 'src="monitor.js"' in html
+    _, script = call(base + "/monitor.js")
+    for needle in ('id="resume"', 'approve-publish', 'X-Prowl-Token', 'c.signed', 'base_untested'):
+        assert needle in script
+    assert call(base + "/api/kill", {}, token="é")[0] == 403
 
 
 def test_published_site_carries_runs_and_byte_exact_traces(tmp_path):
@@ -200,6 +218,8 @@ def test_published_site_carries_runs_and_byte_exact_traces(tmp_path):
     assert build_site(out, [RUNS / res["run_id"]]) == 1
     page = (out / "index.html").read_text(encoding="utf-8")
     assert '<meta name="prowl-static" content="1">' in page and '<meta name="prowl-token"' not in page
+    assert 'src="walkthrough.js"' in page and "script-src 'self'" in page
+    assert (out / "walkthrough.js").is_file()
     state = json.loads((out / "data" / "state.json").read_text(encoding="utf-8"))
     detail = json.loads((out / "data" / "runs" / f"{res['run_id']}.json").read_text(encoding="utf-8"))
     assert [r["id"] for r in state["runs"]] == [res["run_id"]] and detail["summary"]["state"] == "escalated"

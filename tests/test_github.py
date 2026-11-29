@@ -109,6 +109,27 @@ def test_review_is_a_dry_run_unless_publishing_is_on(hub):
     assert "prowl/" not in remote_branches
 
 
+def test_approval_refuses_actions_changed_after_staging(hub):
+    w, fake, _, tmp_path = hub
+    _, found = events_of(w, tmp_path)
+    pr = found["pull_request"]
+    res = daemon.handle(pr, ScriptedBackend(review_script(trace.ROOT / pr["repo"], pr["ref"])[-1:]), retry=False)
+    box = daemon.OUTBOX / res["run_id"]
+    staged = json.loads((box / "github.json").read_text(encoding="utf-8"))
+    path = box / "review.json"
+    report = json.loads(path.read_text(encoding="utf-8"))
+    original = report["body"]
+    report["body"] = "Revised review after staging."
+    path.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(github.ApprovalChanged):
+        github.publish(pr, res, gh=github.GitHub(fake), live=True, approved=staged)
+    assert not fake.posts
+    report["body"] = original
+    path.write_text(json.dumps(report), encoding="utf-8")
+    result = github.publish(pr, res, gh=github.GitHub(fake), live=True, approved=staged)
+    assert result[-1]["status"] == "done" and len(fake.posts) == 1
+
+
 def test_live_review_posts_line_comments_and_pushes_only_its_own_branch(hub):
     w, fake, bare, tmp_path = hub
     _, found = events_of(w, tmp_path)
