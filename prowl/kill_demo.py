@@ -1,6 +1,7 @@
 """One-command proof of the monitor's Stop button and the real commit/publish guards."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,12 +11,14 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 
-def run_demo(port: int, manual: bool) -> int:
+def run_demo(port: int, manual: bool, evidence_dir: Path | None = None) -> int:
     home = tempfile.mkdtemp(prefix="prowl-kill-proof-")
     env = {**os.environ, "PROWL_HOME": home, "PROWL_SANDBOX": "host", "PROWL_SANDBOX_STRICT": "0",
            "PROWL_MAX_STEPS": "6", "PROWL_MAX_COST_USD": "1", "PROWL_NOTIFY_WEBHOOK": ""}
     env.pop("PROWL_TRACE_KEY", None)
     args = [sys.executable, "-m", "prowl.kill_demo", str(port), str(int(manual))]
+    if evidence_dir is not None:
+        args.append(str(evidence_dir.resolve()))
     return subprocess.run(args, env=env).returncode
 
 
@@ -58,7 +61,7 @@ def _install_pre_commit_hook(repo: Path, ready_file: Path, stop_file: Path) -> N
                    check=True, capture_output=True)
 
 
-def _run_worker(port: int, manual: bool) -> int:
+def _run_worker(port: int, manual: bool, evidence_dir: Path | None = None) -> int:
     from . import agent, github, trace
     from .dashboard import serve
     from .demo import make_demo_repo
@@ -149,6 +152,12 @@ def _run_worker(port: int, manual: bool) -> int:
                     and receipt["stopped_after_ms"] is not None and receipt["commit_guard"] == "KILLED"
                     and receipt["publish_guard_after_resume"] == "STALE_EPOCH"
                     and not any(receipt[k] for k in ("git_commits", "branches_committed", "github_writes", "drafts_written")))
+        if verified and evidence_dir is not None:
+            output = evidence_dir / run_id
+            output.mkdir(parents=True, exist_ok=False)
+            shutil.copyfile(path, output / "trace.jsonl")
+            trace._atomic_write(output / "receipt.json", json.dumps(receipt, indent=2) + "\n")
+            print(f"Verified evidence archived at {output}", flush=True)
         return 0 if verified else 1
     finally:
         server.shutdown()
@@ -156,4 +165,5 @@ def _run_worker(port: int, manual: bool) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(_run_worker(int(sys.argv[1]), bool(int(sys.argv[2]))))
+    evidence = Path(sys.argv[3]) if len(sys.argv) > 3 else None
+    raise SystemExit(_run_worker(int(sys.argv[1]), bool(int(sys.argv[2])), evidence))

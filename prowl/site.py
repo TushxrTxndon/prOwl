@@ -8,10 +8,11 @@ from pathlib import Path
 
 from .dashboard import PAGES, WEB_ASSETS, WEB_POLICY, summarize
 from .presentation import review_overview
-from .trace import ROOT, verify_chain
+from .trace import ROOT, verify_trace
 
 LIVE = ROOT / "tests" / "live" / "traces"
 EVAL = ROOT / "tests" / "eval"
+KILL = ROOT / "tests" / "kill" / "traces"
 OUT = ROOT / "docs" / "site"
 
 
@@ -25,19 +26,24 @@ def _newest_eval_round() -> list[tuple[Path, str]]:
 
 
 def _detail(d: Path) -> dict:
-    recs = [json.loads(l) for l in (d / "trace.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    trace = (d / "trace.jsonl").read_text(encoding="utf-8")
+    recs = [json.loads(l) for l in trace.splitlines() if l.strip()]
     box = d / "outbox"
     files = {f.name: f.read_text(encoding="utf-8", errors="replace")[:100_000]
              for f in sorted(box.glob("*")) if f.is_file() and f.suffix != ".json"} if box.is_dir() else {}
     gh = json.loads((box / "github.json").read_text(encoding="utf-8")) if (box / "github.json").is_file() else []
     return {"summary": summarize(d.name, recs), "records": recs, "outbox": files,
             "github_actions": gh if isinstance(gh, list) else [], "publishing": False,
-            "chain": verify_chain(d / "trace.jsonl", d.name), "review_overview": review_overview(box, recs)}
+            "chain": verify_trace(trace, d.name, chain_only=True), "review_overview": review_overview(box, recs)}
 
 
 def build_site(out: Path = OUT, sources: list[Path] | None = None) -> int:
-    items = ([(d, "") for d in sources] if sources is not None else
-             [(d, "Live on GitHub") for d in sorted((p for p in LIVE.glob("*") if p.is_dir()), reverse=True)] + _newest_eval_round())
+    if sources is not None:
+        items = [(d, "") for d in sources]
+    else:
+        items = [(d, "Live on GitHub") for d in sorted(LIVE.glob("*"), reverse=True) if d.is_dir()]
+        items += [(d, "Stop verification") for d in sorted(KILL.glob("*"), reverse=True) if (d / "receipt.json").is_file()]
+        items += _newest_eval_round()
     if (out / "data").exists():
         shutil.rmtree(out / "data")  # only what this builds: never the whole folder it is pointed at
     (out / "data" / "runs").mkdir(parents=True)

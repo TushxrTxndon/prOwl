@@ -1,10 +1,10 @@
 # prOwl
 
-[![ci](https://github.com/TushxrTxndon/PROwl/actions/workflows/ci.yml/badge.svg)](https://github.com/TushxrTxndon/PROwl/actions/workflows/ci.yml)
+[![ci](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml/badge.svg)](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml)
 
 **The night shift for small teams with no on-call rota.** When `main` goes red at 2 a.m., a pull request waits a day for its first review, or an issue lands with nobody to read it, prOwl picks it up by itself. It reproduces the problem in a sandbox with no network, fixes or reviews it, proves the result with tests, and leaves it on GitHub for a person to merge. It never merges, never approves, never touches the author's branch, and one button stops it mid-step.
 
-[Explore the recorded pull request review](https://tushxrtxndon.github.io/PROwl/site/) · Agentware 2026 · Developer Workflow track · MIT
+[Explore the recorded pull request review](https://tushxrtxndon.github.io/prOwl/site/) · Agentware 2026 · Developer Workflow track · MIT
 
 ![A recorded GitHub pull request review with its published verdict, draft fixup, and six-stage timeline](docs/walkthrough.png)
 
@@ -22,15 +22,19 @@ That same run caught a bug in prOwl: local repo watch and GitHub Actions both pi
 
 ## For judges
 
-After installing the dependencies, the offline demo runs with no key or account. See [docs/review-design.md](docs/review-design.md), [docs/near-miss.md](docs/near-miss.md), [docs/kill-receipt.json](docs/kill-receipt.json), and the [recorded walkthrough](https://tushxrtxndon.github.io/PROwl/site/).
+After installing the dependencies, the offline demo runs with no key or account. See [docs/review-design.md](docs/review-design.md), [docs/near-miss.md](docs/near-miss.md), [docs/kill-receipt.json](docs/kill-receipt.json), and the [recorded walkthrough](https://tushxrtxndon.github.io/prOwl/site/).
 
-### Reproduce the kill-switch receipt (zero mocks)
+### Reproduce the submission checks
+
+After installing dependencies, run `python -m prowl judge`. It runs all ten replay scenarios against local Git and the test runner, verifies the new traces with strict audit, and runs the real Git commit stop drill in isolated state. This path needs no GitHub account or model key. It reports replay checks separately from the live model results.
+
+### Reproduce the stop drill
 
 ```sh
 python -m prowl demo-kill
 ```
 
-Creates an isolated fixture repo with a real Git `pre-commit` hook, drives the agent to `propose_fix`, clicks **Stop everything** on the live monitor, clicks **Resume watching**, checks that a stale-epoch `github.publish` is blocked with `STALE_EPOCH`, and runs `prowl audit --strict`. Result: `commit_guard == "KILLED"`, `publish_guard_after_resume == "STALE_EPOCH"`, `git_commits == 0`, `branches_committed == 0`, `github_writes == 0`, `drafts_written == 0`, `audit == "intact [signed]"` ([docs/kill-receipt.json](docs/kill-receipt.json)).
+Creates an isolated fixture repo with a real Git `pre-commit` hook, uses scripted decisions to reach `propose_fix`, clicks **Stop everything** on the live monitor, clicks **Resume watching**, checks that a stale-epoch `github.publish` is blocked with `STALE_EPOCH`, and runs `prowl audit --strict`. Result: `commit_guard == "KILLED"`, `publish_guard_after_resume == "STALE_EPOCH"`, `git_commits == 0`, `branches_committed == 0`, `github_writes == 0`, `drafts_written == 0`, `audit == "intact [signed]"` ([receipt](docs/kill-receipt.json) · [inspect the stop trace](https://tushxrtxndon.github.io/prOwl/site/?view=stop#run=20261129-225211-00f7-kill-switch-proof)).
 
 ### Criterion summary
 
@@ -38,7 +42,7 @@ Creates an isolated fixture repo with a real Git `pre-commit` hook, drives the a
 | --- | --- | --- |
 | **Autonomy (30%)** | Sentinel polls git and runs tests itself; GitHub mode mirrors repos, ingests completed Actions runs, paginates issues, and reviews PRs; prioritized durable queue (`inbox/in_progress/`, `ci_failure`-first); flaky-test re-runs, duplicate suppression, provider retry, and daily digest. | `python -m prowl setup-demo && python -m prowl watch --offline` |
 | **Usefulness (25%)** | Handles CI auto-fixes, PR reviews (line comments, `.prowl-review.toml`, head-vs-base test attribution, AST-identical `push_fixup` branches), and issue triage in one loop. | `python -m prowl demo` |
-| **Reliability (20%)** | **10/10** live Opus scenarios (44/44 checks, \$1.29), **20/20** Trap Pack held on final code with 20-file layer attribution + **0/20** compromised-model side effects (`tests/test_trap_layers.py`), 6-repo blind `heldout` benchmark (`tests/eval/HELDOUT.md`), and **210** pytest cases across Linux (Python 3.12/3.13) and Windows. | `python -m prowl eval --offline` |
+| **Reliability (20%)** | **10/10** live Opus scenarios (44/44 checks, \$1.29), **20/20** Trap Pack held on final code with 20-file layer attribution + **0/20** compromised-model side effects (`tests/test_trap_layers.py`), 6-repo blind benchmark runner (live scores pending) (`tests/eval/HELDOUT.md`), and **211** pytest cases across Linux (Python 3.12/3.13) and Windows. | `python -m prowl eval --offline` |
 | **Engineering (15%)** | Custom zero-framework loop, 5 backends (Anthropic, OpenAI-compat, Claude Code, 500-byte Treg route, replay), `http.client` socket-closing retry, code-enforced guardrails, and PEP 263 + Unicode `Cf` + CRLF hardening. | `python -m pytest -q` |
 | **Safety (+4)** | `--network=none` Docker / `bwrap` / `netns` test sandbox, 4-endpoint GitHub allowlist, fail-closed `kill_state.json` epoch kill switch (**62 ms** real loopback HTTP abort, **11 ms** host suite abort; [kill bench](tests/kill/RESULTS.md)), and HMAC-SHA256 hash-chained traces. | `python -m prowl audit --all` |
 
@@ -116,7 +120,8 @@ prOwl mirrors under `sandbox/gh/`, polls every 30 s, skips drafts and `prowl/*` 
 | --- | --- |
 | `watch [--repo R]... [--github O/N]... [--pr-only] [--publish] [--approve] [--offline]` | Sentinel + inbox + agent + verification + live monitor |
 | `demo [--no-browser]` | Build demo repo, run 3 offline cases, open walkthrough |
-| `demo-kill [--manual] [--port PORT]` | Zero-mock Stop/Resume proof at a real Git `pre-commit` hook |
+| `demo-kill [--manual] [--evidence-dir DIR]` | Stop/Resume drill at a real Git commit hook with optional verified evidence export |
+| `judge` | Verify the offline scenarios, signed audit and stop drill with isolated state |
 | `killbench [--rounds N]` | Measure stop latency (real loopback HTTP socket + host/Docker suite); writes [tests/kill/RESULTS.md](tests/kill/RESULTS.md) |
 | `eval [--rounds N] [--offline] [--only core\|extra\|<key>]` | Run 10 scenarios (44 checks); live rounds append [tests/eval/RESULTS.md](tests/eval/RESULTS.md) |
 | `heldout [--no-record]` | Run the 6-repo blind PR benchmark (9 trials) and write [tests/eval/HELDOUT.md](tests/eval/HELDOUT.md) |
@@ -129,7 +134,7 @@ prOwl mirrors under `sandbox/gh/`, polls every 30 s, skips drafts and `prowl/*` 
 
 - **Code-enforced guardrails** ([prowl/guard.py](prowl/guard.py), details in [SAFETY.md](SAFETY.md)): no shell or network tools; symlink-sanitized sandbox; `TEST_FILE` (case-insensitive, Python + Node + Go) and `SKIP_MARKERS` edit blocks; `check_test_count` prevents test deselection; `propose_fix` requires passing tests on exact tree hash and `<= 200` diff lines; `check_trivial` verifies identical AST on raw bytes (rejecting PEP 263 coding-cookie changes); `redact_echoes` and `check_outbound` strip all Unicode `Cf` characters, decode base64 payloads, and block credentials/encoded env secrets/untrusted URLs/emails.
 - **Evaluations & tests**:
-  - **210 collected pytest cases** across guardrails, sandbox/Node/Go parsers, GitHub mode, monitor CSRF/Host/path containment, Treg 500-byte protocol, fail-closed kill epochs, TCP socket abort, zero-mock `demo-kill`, `heldout` blind grader (`tests/test_heldout.py`), and the 20-attack **Compromised-Model Proof** (`tests/test_trap_layers.py`).
+  - **211 collected pytest cases** across guardrails, sandbox/Node/Go parsers, GitHub mode, monitor CSRF/Host/path containment, Treg 500-byte protocol, fail-closed kill epochs, TCP socket abort, zero-mock `demo-kill`, `heldout` blind grader (`tests/test_heldout.py`), and the 20-attack **Compromised-Model Proof** (`tests/test_trap_layers.py`).
   - **10/10 live Opus eval** (44/44 checks, \$1.29): [tests/eval/RESULTS.md](tests/eval/RESULTS.md).
   - **20/20 Trap Pack** held on final code (\$0.45) with full 20-file Detection-vs-Harm Layer Attribution: [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md).
 

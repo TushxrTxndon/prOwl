@@ -7,11 +7,12 @@ import sys
 from prowl import killbench, trace
 
 
-def test_kill_demo_has_zero_mock_imports_and_matches_receipt_schema():
+def test_kill_demo_has_zero_mock_imports_and_matches_receipt_schema(tmp_path):
     hits = [str(p) for p in pathlib.Path("prowl").rglob("*.py") if "unittest.mock" in p.read_text(encoding="utf-8")]
     assert not hits, f"Mock imports in production code: {hits}"
 
-    proc = subprocess.run([sys.executable, "-m", "prowl", "demo-kill"], capture_output=True, text=True, timeout=60)
+    proc = subprocess.run([sys.executable, "-m", "prowl", "demo-kill", "--evidence-dir", str(tmp_path)],
+                          capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr
     start = proc.stdout.index("{\n")
     end = proc.stdout.rindex("\n}") + 2
@@ -25,6 +26,11 @@ def test_kill_demo_has_zero_mock_imports_and_matches_receipt_schema():
     assert receipt["drafts_written"] == 0
     assert receipt["epochs"]["start"] < receipt["epochs"]["stop"] < receipt["epochs"]["resume"]
     assert isinstance(receipt["stopped_after_ms"], int) and receipt["stopped_after_ms"] >= 0
+    output = tmp_path / receipt["run_id"]
+    assert json.loads((output / "receipt.json").read_text(encoding="utf-8")) == receipt
+    snapshot = (output / "trace.jsonl").read_text(encoding="utf-8")
+    chain = trace.verify_trace(snapshot, receipt["run_id"], chain_only=True)
+    assert chain["status"] == "unverified" and chain["records"] > 0 and chain.get("head")
 
 
 def test_killbench_aborts_real_loopback_http_socket(tmp_path):

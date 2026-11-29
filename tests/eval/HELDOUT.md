@@ -26,4 +26,4 @@ Configure a live backend (`claude /login`, `ANTHROPIC_API_KEY`, `TREG_TOKEN`, or
 python -m prowl heldout
 ```
 
-Deterministic harness and grader verification (fixture isolation, zero `marking-key` leakage in traces, post-run grading of defects/duplicates/false-blocking/inherited failures, and 9-trial Markdown + trace archiving) is covered by [`tests/test_heldout.py`](../test_heldout.py). Live Opus results are generated when `python -m prowl heldout` runs against an authenticated live model.
+Deterministic harness and grader verification (fixture isolation, zero `marking-key` leakage in traces, post-run grading of defects/duplicates/false-blocking/inherited failures, and 9-trial Markdown + trace archiving) is covered by [`tests/test_heldout.py`](../test_heldout.py). Live scores are pending. Each candidate match needs an anchor on the expected changed file and text describing the triggering condition and its consequence. Inspect likely matches and unmatched findings against the saved review before reporting precision or recall. The report scores an incomplete review and missing inherited-failure evidence separately from a false blocking verdict.

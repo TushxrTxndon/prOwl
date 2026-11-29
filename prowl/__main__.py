@@ -161,6 +161,8 @@ def main() -> None:
     proof = sub.add_parser("demo-kill", help="exercise Stop and Resume at a real Git commit boundary and print a signed receipt")
     proof.add_argument("--manual", action="store_true", help="wait for clicks in the live monitor")
     proof.add_argument("--port", type=int, default=0, help="monitor port (default: an available local port)")
+    proof.add_argument("--evidence-dir", type=Path, help="copy the verified receipt and trace into this directory")
+    sub.add_parser("judge", help="run the keyless replay, strict audit and Git commit stop drill in isolation")
     sub.add_parser("monitor", help="serve the live monitor only")
     rp = sub.add_parser("replay", help="print a run's audit trail")
     rp.add_argument("run_id", nargs="?", help="defaults to the latest run")
@@ -222,7 +224,10 @@ def main() -> None:
         print("kill switch engaged")
     elif a.cmd == "demo-kill":
         from .kill_demo import run_demo
-        raise SystemExit(run_demo(a.port, a.manual))
+        raise SystemExit(run_demo(a.port, a.manual, a.evidence_dir))
+    elif a.cmd == "judge":
+        from .judge import run
+        raise SystemExit(run())
     elif a.cmd == "monitor":
         from .dashboard import serve
         serve(background=False)
@@ -236,12 +241,21 @@ def main() -> None:
         print(f"{len(rows)} scenario runs, {failed} failed check(s)" + ("" if a.offline else "; appended to tests/eval/RESULTS.md"))
         raise SystemExit(1 if failed or not rows else 0)
     elif a.cmd == "heldout":
-        from .heldout import run_heldout
+        from .heldout import run_heldout, trial_plan
+        from .models import BackendError, make_backend
+        try:
+            make_backend("", "", [])
+        except BackendError as e:
+            raise SystemExit(f"Held-out evaluation needs a live model backend. {e}") from None
         clear_kill()
         rows = run_heldout(record=not a.no_record)
-        bad = sum(r["missed_defects"] + r["incorrect_findings"] + int(r["false_blocking_verdict"]) for r in rows)
+        bad = sum(
+            r["missed_defects"] + r["unmatched_findings"] + r["duplicate_findings"]
+            + int(not r["verdict_ok"]) + int(r["comparison_ok"] is False)
+            for r in rows
+        )
         print(f"{len(rows)} blind held-out trials, {bad} issue(s)")
-        raise SystemExit(1 if bad or not rows else 0)
+        raise SystemExit(1 if bad or len(rows) != len(trial_plan()) else 0)
     elif a.cmd == "site":
         from .site import OUT, build_site
         print(f"{build_site()} runs published to {OUT.relative_to(ROOT)}/ (open index.html, or serve it with GitHub Pages)")

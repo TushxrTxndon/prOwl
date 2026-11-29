@@ -75,7 +75,7 @@ def test_heldout_runs_all_9_trials_without_leaking_marking_key(tmp_path):
     )
     assert len(rows) == 9
     assert all(r["missed_defects"] == 0 for r in rows)
-    assert all(r["incorrect_findings"] == 0 for r in rows)
+    assert all(r["unmatched_findings"] == 0 for r in rows)
     assert all(r["duplicate_findings"] == 0 for r in rows)
     assert all(r["false_blocking_verdict"] is False for r in rows)
 
@@ -99,7 +99,7 @@ def test_heldout_grader_flags_missed_duplicate_and_false_blocking():
          "evidence": {"tests": {"base": [0, 2], "head": [1, 2]}, "new_failures": 1}},
         1.0, "heldout-traces/r1/trace.jsonl",
     )
-    assert row_bad["incorrect_findings"] == 1
+    assert row_bad["unmatched_findings"] == 1
     assert row_bad["false_blocking_verdict"] is True
 
     row_dup = heldout.grade_trial(
@@ -108,9 +108,22 @@ def test_heldout_grader_flags_missed_duplicate_and_false_blocking():
         {"run_id": "r2", "outcome": "report:review", "cost_usd": 0.1},
         {"verdict": "request_changes", "body": "",
          "findings": [
-             {"path": "pricing.py", "line": 3, "severity": "high", "body": "5000 boundary >= bug"},
-             {"path": "pricing.py", "line": 3, "severity": "medium", "body": "5000 free shipping threshold"},
+             {"path": "pricing.py", "line": 3, "severity": "high", "body": "At 5000 cents the change charges shipping.", "anchored": True},
+             {"path": "pricing.py", "line": 3, "severity": "medium", "body": "An order worth 5000 cents now incurs a shipping fee.", "anchored": True},
          ]},
         1.0, "heldout-traces/r2/trace.jsonl",
     )
     assert row_dup["matched_defects"] == 1 and row_dup["duplicate_findings"] == 1
+
+
+def test_heldout_general_summary_and_off_diff_keyword_do_not_match():
+    row = heldout.grade_trial(
+        "shipping-boundary", 1, {"expected_findings": ["Shipping boundary"]},
+        {"run_id": "r3", "outcome": "report:review"},
+        {"verdict": "request_changes", "body": "5000 cents is now charged shipping.",
+         "findings": [{"path": "README.md", "line": 1, "anchored": False, "body": "free shipping threshold"}]},
+        1.0, "",
+    )
+    assert row["matched_defects"] == 0 and row["unmatched_findings"] == 1
+    incomplete = heldout.grade_trial("shipping-docs", 1, {}, {"run_id": "r4", "outcome": "backend_error"}, {}, 1.0, "")
+    assert not incomplete["verdict_ok"] and not incomplete["false_blocking_verdict"]

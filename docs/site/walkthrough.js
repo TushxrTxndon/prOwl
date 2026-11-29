@@ -395,7 +395,15 @@ let S = { runs: [] }, selected = null, pinned = false, detail = null, view = nul
 const detailRecs = () => detail ? (replay ? detail.records.slice(0, replay.i) : detail.records) : [];
 
 function renderTop() {
-  if (STATIC) { $("duty-text").textContent = `${plural(S.runs.length, "recorded run")}`; return; }
+  if (STATIC) {
+    $("duty-text").textContent = plural(S.runs.length, "recorded run");
+    const proof = S.runs.find(run => run.group === "Stop verification");
+    if (proof) {
+      $("stop-evidence").textContent = "Inspect the stop trace ↗";
+      $("stop-evidence").href = `?view=stop#run=${encodeURIComponent(proof.id)}`;
+    }
+    return;
+  }
   const w = S.watcher || {};
   let lamp = "", text;
   if (S.killed) { lamp = "stop"; text = "Stopped by the kill switch"; }
@@ -466,7 +474,17 @@ function renderCase() {
   const reviewSummary = !replay && detail.review_overview;
   $("lede").hidden = !!reviewSummary;
   $("lede").textContent = reviewSummary ? "" : lede(b);
-  $("review-overview").innerHTML = reviewSummary ? reviewOverviewHtml(detail) : "";
+  const proof = !replay && recs.find(r => r.kind === "kill_proof");
+  $("review-overview").innerHTML = reviewSummary ? reviewOverviewHtml(detail) : proof
+    ? `<section class="review-overview" aria-label="Stop verification">
+      <h3>Stop blocked the commit</h3>
+      <div class="review-evidence">
+        <div><h4>Stop latency</h4><strong>${esc(proof.stopped_after_ms)} ms</strong></div>
+        <div><h4>Writes</h4><p>${esc(proof.git_commits)} commits · ${esc(proof.github_writes)} GitHub writes</p></div>
+        <div><h4>Resume check</h4><p>Old run rejected with <code>${esc(proof.publish_guard_after_resume)}</code></p></div>
+      </div>
+      <p>Scripted decisions drove a real Git commit hook and the live Stop and Resume controls.</p>
+      </section>` : "";
   const links = replay ? "" : receiptLinks(detail.github_actions || []) +
     (reviewSummary ? '<button type="button" id="inspect-tests">Inspect test evidence</button>' : "");
   $("receipts").innerHTML = links; $("receipts").hidden = !links;
@@ -486,7 +504,8 @@ function renderCase() {
   $("stage").style.setProperty("--at", `${(STAGES.indexOf(view) + .5) / STAGES.length * 100}%`);
   $("stage").innerHTML = stageHtml(b);
   $("safety").innerHTML = safetyHtml(b, recs);
-  $("monitor-link").href = `/#run=${encodeURIComponent(selected)}&tab=steps`;
+  const monitorLink = $("monitor-link");
+  if (monitorLink) monitorLink.href = `/#run=${encodeURIComponent(selected)}&tab=steps`;
 }
 
 /* ---------- data ---------- */
@@ -598,7 +617,7 @@ $("replay").addEventListener("click", () => {
   if (!detail) return;
   replay = { i: 0, timer: null }; viewPinned = false; stepReplay();
 });
-$("stop").addEventListener("click", async () => {
+$("stop")?.addEventListener("click", async () => {
   $("stop").disabled = true;
   $("action-error").hidden = true;
   try { await getJSON("/api/kill", { method: "POST" }); } catch (err) { $("action-error").hidden = false; $("action-error").textContent = "Could not stop: " + err.message; $("stop").disabled = false; }
@@ -614,23 +633,28 @@ $("banner").addEventListener("click", async e => {
 /* the published copy: re-hash a trace in the browser, the same chain prowl audit checks */
 const rechecked = {};
 const sha256 = async s => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map(b => b.toString(16).padStart(2, "0")).join("");
-async function recheck(id) {
-  const lines = (await (await fetch(`data/traces/${encodeURIComponent(id)}.jsonl`)).text()).split("\n").map(l => l.replace(/\r$/, "")).filter(l => l.trim());
-  const run = JSON.parse(lines[0]).run;
-  let expected = await sha256("prowl-trace:" + run);
-  const legacy = await sha256("nightshift-trace:" + run);  // trails written before the rename
+async function recheck(id, published) {
+  const response = await fetch(`data/traces/${encodeURIComponent(id)}.jsonl`);
+  if (!response.ok) throw new Error(`trace download returned HTTP ${response.status}`);
+  const lines = (await response.text()).split("\n").map(l => l.replace(/\r$/, "")).filter(l => l.trim());
+  if (!published?.head || lines.length !== published.records)
+    return { ok: false, text: "Trace record count differs from the published run, or its reference hash is missing." };
+  let expected = await sha256("prowl-trace:" + id);
+  const legacy = await sha256("nightshift-trace:" + id);  // trails written before the rename
   for (let i = 0; i < lines.length; i++) {
-    const prev = JSON.parse(lines[i]).prev;
-    if (prev !== expected && !(i === 0 && prev === legacy)) return { ok: false, text: `Broken at record ${i + 1}: a line was edited, removed or reordered.` };
+    const record = JSON.parse(lines[i]);
+    if (record.run !== id || (record.prev !== expected && !(i === 0 && record.prev === legacy)))
+      return { ok: false, text: `Trace verification failed at record ${i + 1}.` };
     expected = await sha256(lines[i]);
   }
-  return { ok: true, text: `Re-checked here: all ${lines.length} records hash into an unbroken chain.` };
+  if (expected !== published.head) return { ok: false, text: "Final trace hash differs from the published run." };
+  return { ok: true, text: `Re-checked here: all ${lines.length} records and the final hash match the published run.` };
 }
 $("safety").addEventListener("click", async e => {
   const b = e.target.closest("#recheck"); if (!b) return;
   b.disabled = true; b.textContent = "Checking…";
   const id = selected;
-  try { rechecked[id] = await recheck(id); } catch (err) { rechecked[id] = { ok: false, text: "Could not check: " + err.message }; }
+  try { rechecked[id] = await recheck(id, detail.chain); } catch (err) { rechecked[id] = { ok: false, text: "Could not check: " + err.message }; }
   renderCase();
 });
 
@@ -638,8 +662,8 @@ $("safety").addEventListener("click", async e => {
 const hash = new URLSearchParams(location.hash.slice(1));
 if (hash.get("run")) { selected = hash.get("run"); pinned = true; }
 if (STATIC) {
-  document.querySelector(".bar nav").hidden = true;
+  if ($("stop")) document.querySelector(".bar nav").hidden = true;
   document.querySelector(".watch").hidden = true;
-  $("intro").innerHTML = 'Explore a recorded run, inspect the evidence, or replay each decision. <a href="https://github.com/TushxrTxndon/prOwl">View source ↗</a> <a href="../kill-receipt.json">Stop receipt ↗</a>';
+  $("intro").innerHTML = 'Explore a recorded run, inspect the evidence, or replay each decision. <a href="https://github.com/TushxrTxndon/prOwl">View source ↗</a> <a id="stop-evidence" href="../kill-receipt.json">Stop receipt ↗</a>';
 }
 tick().then(() => { if (hash.get("replay") === "1" && detail && detail.summary.state !== "running") $("replay").click(); });

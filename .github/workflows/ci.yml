@@ -25,11 +25,8 @@ jobs:
           python -m prowl sandbox
           python -c "from prowl.tools import docker_ready; assert docker_ready(), 'sandbox image missing'"
           python -m pytest -q tests/test_sandbox.py -rs
-      - name: Judge path with no key (recorded decisions replayed against live tools)
-        run: |
-          python -m prowl setup-demo
-          python -m prowl eval --offline
-          python -m prowl audit --all
+      - name: Keyless judge checks
+        run: python -m prowl judge
 
   windows:
     runs-on: windows-latest
@@ -40,8 +37,5 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt graphifyy  # graphifyy is optional; it lets CI cover the who_uses tool
       - run: python -m pytest -q
-      - name: Judge path on Windows
-        run: |
-          python -m prowl setup-demo
-          python -m prowl eval --offline
-          python -m prowl audit --all
+      - name: Keyless judge checks on Windows
+        run: python -m prowl judge

@@ -1,0 +1,16 @@
+{
+  "run_id": "20261129-225211-00f7-kill-switch-proof",
+  "stopped_after_ms": 15,
+  "epochs": {
+    "start": 1,
+    "stop": 2,
+    "resume": 3
+  },
+  "commit_guard": "KILLED",
+  "publish_guard_after_resume": "STALE_EPOCH",
+  "git_commits": 0,
+  "branches_committed": 0,
+  "github_writes": 0,
+  "drafts_written": 0,
+  "audit": "intact [signed]"
+}

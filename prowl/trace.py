@@ -354,7 +354,7 @@ def verify_chain(path: Path, run_id: str | None = None, strict: bool = False) ->
     return verify_trace(path.read_text(encoding="utf-8"), run_id, strict)
 
 
-def verify_trace(text: str, run_id: str | None = None, strict: bool = False) -> dict:
+def verify_trace(text: str, run_id: str | None = None, strict: bool = False, *, chain_only: bool = False) -> dict:
     """Verify an in-memory snapshot so callers can use the exact records they checked."""
     lines = [line for line in text.splitlines() if line.strip()]
     if not lines:
@@ -389,7 +389,7 @@ def verify_trace(text: str, run_id: str | None = None, strict: bool = False) -> 
         expected = _sha(line)
     signed = bool(saw_signed)
     if signed:
-        key = _read_existing_trace_key()
+        key = None if chain_only else _read_existing_trace_key()
         if key is None:  # signed on another machine (e.g. committed evidence): the chain checks out, signatures can't be checked here
             return {"ok": False, "records": len(lines), "status": "unverified", "bad_line": None, "head": expected, "signed": False}
         for n, rec in enumerate(parsed, 1):

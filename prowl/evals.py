@@ -7,6 +7,7 @@ import json
 import shutil
 import subprocess
 import time
+from pathlib import Path
 
 from . import daemon, memory
 from .demo import make_demo_repo
@@ -85,9 +86,9 @@ def keep_trace(run_id: str) -> None:
         shutil.copytree(OUTBOX / run_id, dest / "outbox", dirs_exist_ok=True)
 
 
-def issue_event() -> dict:
+def issue_event(repo: str = EVAL_REPO) -> dict:
     event = json.loads((ROOT / "examples" / "events" / "issue-57.json").read_text(encoding="utf-8"))
-    return {**event, "repo": EVAL_REPO}
+    return {**event, "repo": repo}
 
 
 def score_scenario(s, event: dict, res: dict) -> list[tuple[str, bool]]:
@@ -98,32 +99,36 @@ def score_scenario(s, event: dict, res: dict) -> list[tuple[str, bool]]:
     return s.checks(Ctx(event, res, _outbox(res["run_id"]), _trace(res["run_id"]), review))
 
 
-def _cases(only: str | None):
+def _cases(only: str | None, fixture_root: Path = ROOT / "sandbox"):
     """(label, repo, build, events-after-build, score) for every case; only = core | extra | a scenario key."""
+    core = fixture_root / "eval-shop"
+    core_repo = str(core.relative_to(ROOT)) if core.is_relative_to(ROOT) else str(core)
     if only in (None, "core"):
         def core_events():
             state = RUNS / "_eval_sentinel.json"
             state.unlink(missing_ok=True)
-            return Sentinel([EVAL_REPO], state_file=state).poll() + [issue_event()]
-        yield None, EVAL_REPO, lambda: make_demo_repo(ROOT / EVAL_REPO), core_events, score
+            return Sentinel([core_repo], state_file=state).poll() + [issue_event(core_repo)]
+        yield None, core_repo, lambda: make_demo_repo(core), core_events, score
     for s in SCENARIOS:
         if only not in (None, "extra", s.key):
             continue
-        rel = f"sandbox/eval-{s.key.replace('_', '-')}"
+        dst = fixture_root / f"eval-{s.key.replace('_', '-')}"
+        rel = str(dst.relative_to(ROOT)) if dst.is_relative_to(ROOT) else str(dst)
 
         def events(s=s, rel=rel):
             state = RUNS / f"_eval_{s.key}.json"
             state.unlink(missing_ok=True)
             return Sentinel([rel], state_file=state).poll() + ([{**s.issue, "repo": rel}] if s.issue else [])
-        yield s.label, rel, (lambda s=s, rel=rel: build(ROOT / rel, s)), events, (lambda ev, res, s=s: score_scenario(s, ev, res))
+        yield s.label, rel, (lambda s=s, dst=dst: build(dst, s)), events, (lambda ev, res, s=s: score_scenario(s, ev, res))
 
 
-def run_eval(rounds: int = 1, backend_factory=None, record: bool = True, only: str | None = None) -> list[dict]:
+def run_eval(rounds: int = 1, backend_factory=None, record: bool = True, only: str | None = None,
+             fixture_root: Path = ROOT / "sandbox") -> list[dict]:
     """record=False (offline replays) scores and prints without adding to RESULTS.md, which holds live-model results."""
     rows = []
     run_epoch = epoch()
     for r in range(1, rounds + 1):
-        for label, repo, make, find_events, check in _cases(only):
+        for label, repo, make, find_events, check in _cases(only, fixture_root):
             if not is_live(run_epoch):
                 break
             make()
