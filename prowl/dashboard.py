@@ -1,5 +1,6 @@
 """Live monitor: the workflow as a signal-box line, every run's steps, results, the kill switch,
 HITL GitHub approval, pause/resume, and a form to hand the agent an issue. Local only (127.0.0.1)."""
+from functools import lru_cache
 import hmac
 import json
 import re
@@ -62,9 +63,35 @@ def summarize(run_id: str, recs: list[dict]) -> dict:
     }
 
 
+def _revision(path: Path) -> tuple[int, int, int]:
+    stat = path.stat()
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
+@lru_cache(maxsize=128)
+def _summary(path: Path, revision: tuple) -> dict:
+    return summarize(path.parent.name, _read(path.parent.name))
+
+
+@lru_cache(maxsize=2)
+def _recent_sentinel(path: Path, revision: tuple) -> list[dict]:
+    return [r for r in _read("_sentinel") if r.get("kind") != "run_start"][-12:]
+
+
 def _runs() -> list[dict]:
-    dirs = sorted((p for p in RUNS.glob("2*") if (p / "trace.jsonl").exists()), reverse=True)[:60]
-    return [summarize(d.name, _read(d.name)) for d in dirs]
+    runs = []
+    for path in sorted(RUNS.glob("2*/trace.jsonl"), reverse=True):
+        try:
+            revision = _revision(path)
+            summary = _summary(path, revision)
+            receipt = OUTBOX / path.parent.name / "github.json"
+            publication = _revision(receipt) if receipt.is_file() else ()
+        except FileNotFoundError:
+            continue
+        runs.append({**summary, "revision": ":".join(map(str, revision + publication))})
+        if len(runs) == 60:
+            break
+    return runs
 
 
 def _watcher() -> dict:
@@ -99,7 +126,11 @@ def _pending() -> list[dict]:
 
 
 def state() -> dict:
-    sentinel = [r for r in _read("_sentinel") if r.get("kind") != "run_start"][-12:]
+    try:
+        path = RUNS / "_sentinel" / "trace.jsonl"
+        sentinel = _recent_sentinel(path, _revision(path))
+    except FileNotFoundError:
+        sentinel = []
     w = _watcher()
     return {"killed": killed(), "stop_reason": stop_reason() if killed() else None, "epoch": epoch(),
             "paused": bool(w.get("paused")), "publishing": github.publishing(), "allowed_repos": _allowed_repos(),
@@ -232,6 +263,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._valid_host():
             return self._send({"error": "invalid Host header"}, code=403)
+        assets = {"/workspace.css": "text/css", "/refresh.js": "text/javascript"}
+        if self.path in assets:
+            return self._send(PAGE.with_name(self.path[1:]).read_text(encoding="utf-8"), assets[self.path])
         if self.path in PAGES:
             tok = getattr(self.server, "csrf_token", _FALLBACK_TOKEN)
             html = PAGES[self.path].read_text(encoding="utf-8").replace(

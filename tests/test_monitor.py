@@ -194,3 +194,27 @@ def test_published_site_carries_runs_and_byte_exact_traces(tmp_path):
     detail = json.loads((out / "data" / "runs" / f"{res['run_id']}.json").read_text(encoding="utf-8"))
     assert [r["id"] for r in state["runs"]] == [res["run_id"]] and detail["summary"]["state"] == "escalated"
     assert (out / "data" / "traces" / f"{res['run_id']}.jsonl").read_bytes() == (RUNS / res["run_id"] / "trace.jsonl").read_bytes()
+
+
+def test_poll_reuses_completed_summaries_and_detects_new_evidence(tmp_path, monkeypatch):
+    from prowl import dashboard
+
+    monkeypatch.setattr(dashboard, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(dashboard, "OUTBOX", tmp_path / "outbox")
+    run = "20261129-poll"
+    path = dashboard.RUNS / run / "trace.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"kind":"run_start"}\n', encoding="utf-8")
+    calls = []
+    read = dashboard._read
+    monkeypatch.setattr(dashboard, "_read", lambda name: calls.append(name) or read(name))
+    initial, = dashboard._runs()
+    assert dashboard._runs() == [initial] and calls == [run]
+    with path.open("a", encoding="utf-8") as f:
+        f.write('{"kind":"run_end","outcome":"escalated"}\n')
+    finished, = dashboard._runs()
+    assert finished["state"] == "escalated" and finished["revision"] != initial["revision"]
+    receipt = dashboard.OUTBOX / run / "github.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text("[]", encoding="utf-8")
+    assert dashboard._runs()[0]["revision"] != finished["revision"] and calls == [run, run]

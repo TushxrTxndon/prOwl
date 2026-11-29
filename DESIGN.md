@@ -1,0 +1,7 @@
+# prOwl workspaces
+
+The run is the unit of navigation. The walkthrough opens a finished run on its outcome. The operator monitor keeps Stop, approval, and issue intake within reach. On the public walkthrough, the initial selection is a recorded pull request. A link to a specific run takes precedence.
+
+Both pages load `prowl/static/workspace.css`. Midnight surfaces frame the evidence. Lavender identifies selection and navigation. Mint, amber, and coral accompany text labels for completed, active, and stopped work. The paired eyes identify prOwl in both headers. The timeline connects the triggering event to its recorded outcome.
+
+On narrow screens, the walkthrough uses a native run picker and a six-stage grid. Keyboard focus must survive an idle refresh. Both pages share the visibility-aware polling and selection loader in `refresh.js`. The published walkthrough reads immutable recordings and has no live controls.

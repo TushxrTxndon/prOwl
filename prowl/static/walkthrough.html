@@ -238,19 +238,24 @@ pre { margin: 6px 0 0; padding: 12px 14px; max-width: 100%; overflow-x: auto; wh
   .stn::before, .dot, .dot i, .board, .stage::before, summary::before, .replaying .prog i { transition: none; }
 }
 </style>
+<link rel="stylesheet" href="workspace.css">
+<script src="refresh.js"></script>
 </head>
-<body>
+<body class="walkthrough">
+<a class="skip-link" href="#case-title">Skip to selected run</a>
 <header class="bar">
   <div class="brand"><span class="eyes" id="eyes" aria-hidden="true"><i></i><i></i></span><h1>prOwl</h1><span>walkthrough</span></div>
   <p class="duty" id="duty-text">Connecting…</p>
   <nav><a id="monitor-link" href="/">Open the full monitor</a><button class="kill" id="stop" type="button">Stop everything</button></nav>
 </header>
+<p class="action-error" id="action-error" role="alert" hidden></p>
 <p class="banner" id="banner" role="alert" hidden></p>
-<p class="intro" id="intro">Each case is one run the agent did on its own. Pick a case, then follow it along the line, from what started it to what it delivered. Select any station to see what the agent did there and why.</p>
+<p class="intro" id="intro">Choose a run to inspect its evidence, follow its progress, or replay its decisions.</p>
 
 <main class="desk">
   <aside class="cases" aria-labelledby="cases-title">
-    <h2 id="cases-title">Cases</h2>
+    <h2 id="cases-title">Run library</h2>
+    <label class="mobile-select">Choose a run<select id="case-picker"></select></label>
     <div class="seg" id="chips" role="group" aria-label="Show cases of type">
       <button type="button" data-f="" aria-pressed="true">All</button>
       <button type="button" data-f="ci_failure" aria-pressed="false">CI failures</button>
@@ -269,13 +274,17 @@ pre { margin: 6px 0 0; padding: 12px 14px; max-width: 100%; overflow-x: auto; wh
       <p class="empty">No cases yet. Start one with <code>python -m prowl setup-demo</code> and then <code>python -m prowl watch --offline</code>. Cases appear here as the agent picks them up.</p>
     </div>
     <div id="case-body" hidden>
+      <div class="case-summary">
       <div class="case-head">
-        <div><p class="badge" id="badge"></p><h2 id="case-title"></h2></div>
+        <div><p class="badge" id="badge"></p><h2 tabindex="-1" id="case-title"></h2></div>
         <button class="replay" id="replay" type="button">Replay this run</button>
       </div>
       <p class="lede" id="lede"></p>
+      <nav id="receipts" aria-label="Published on GitHub" hidden></nav>
+      </div>
       <dl class="facts" id="facts"></dl>
       <div class="replaying" id="replaying" hidden></div>
+      <h3 class="journey-title">Run timeline</h3>
       <ol class="line" id="line" aria-label="Stages of this run"></ol>
       <p class="line-key" aria-hidden="true">
         <span><span class="lamp ok"></span>done</span><span><span class="lamp live"></span>working now</span>
@@ -341,7 +350,15 @@ function reasoning(r) {
 function build(recs) {
   const st = Object.fromEntries(STAGES.map(k => [k, { k, items: [], n: 0, t0: null, t1: null }]));
   const start = recs.find(r => r.kind === "run_start") || {};
-  const used = new Set();
+  // Index results once. Each call consumes the nearest later result for its tool.
+  const pending = new Map(), used = new Set();
+  for (let i = recs.length - 1; i >= 0; i--) {
+    const r = recs[i];
+    if (RESULT_KINDS.includes(r.kind)) {
+      if (!pending.has(r.tool)) pending.set(r.tool, []);
+      pending.get(r.tool).push(i);
+    }
+  }
   let edited = false, current = "trigger", why = [], killedAt = null, evidence = null;
   const put = (k, item, r, move = true) => {
     const s = st[k]; s.items.push(item); s.n++;
@@ -356,7 +373,9 @@ function build(recs) {
       case "run_start": put("trigger", { type: "start", r }, r); break;
       case "model": { const w = reasoning(r); if (w) why.push(w); break; }
       case "tool_call": {
-        const j = recs.findIndex((x, n) => n > i && !used.has(n) && x.tool === r.tool && RESULT_KINDS.includes(x.kind));
+        const available = pending.get(r.tool);
+        while (available?.length && available.at(-1) <= i) available.pop();
+        const j = available?.pop() ?? -1;
         const res = j > -1 ? recs[j] : null;
         if (j > -1) used.add(j);
         put(stageOf(r.tool), { type: "act", call: r, res, why: why.join("\n\n") }, r);
@@ -664,11 +683,11 @@ function safetyHtml(b, recs) {
 }
 
 /* ---------- state ---------- */
-let S = { runs: [] }, selected = null, pinned = false, detail = null, view = null, viewPinned = false, filter = "", replay = null, lastKey = "";
+let S = { runs: [] }, selected = null, pinned = false, detail = null, view = null, viewPinned = false, filter = "", replay = null;
 const detailRecs = () => detail ? (replay ? detail.records.slice(0, replay.i) : detail.records) : [];
 
 function renderTop() {
-  if (STATIC) { $("duty-text").textContent = `${plural(S.runs.length, "recorded run")}, published from the prOwl repository`; return; }
+  if (STATIC) { $("duty-text").textContent = `${plural(S.runs.length, "recorded run")}`; return; }
   const w = S.watcher || {};
   let lamp = "", text;
   if (S.killed) { lamp = "stop"; text = "Stopped by the kill switch"; }
@@ -694,22 +713,39 @@ function feedText(r) {
   }
 }
 function renderCases() {
+  const focused = $("case-list").contains(document.activeElement) && document.activeElement.dataset.id;
   for (const b of $("chips").children) b.setAttribute("aria-pressed", b.dataset.f === filter);
   const runs = (S.runs || []).filter(r => !filter || r.type === filter).slice(0, 40);
+  const picker = $("case-picker");
+  picker.innerHTML = S.runs.map(r => `<option value="${esc(r.id)}">${esc(r.title)}</option>`).join("");
+  picker.value = selected || "";
   $("case-list").innerHTML = runs.length ? runs.map(r => `<li><button type="button" data-id="${esc(r.id)}" data-lamp="${lampFor(r.state)}" aria-current="${r.id === selected}">
       <span class="t">${esc(r.title)}</span>
       <span class="m"><span class="o">${esc(OUTCOME[r.state] || r.state)}</span><span>${esc(r.group || TYPE[r.type] || r.type || "")}</span>${!r.group && /^github:/.test(r.source || "") ? "<span>on GitHub</span>" : ""}<span>${hhmm(r.started)}</span></span></button></li>`).join("")
     : `<li class="empty">${S.runs.length ? "No cases of this type yet." : "No cases yet."}</li>`;
+  if (focused) $("case-list").querySelector(`button[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   const feed = (S.sentinel || []).slice(-6).reverse();
   $("watch").innerHTML = feed.length ? feed.map(r => `<li><time>${esc((r.t || "").slice(11, 19))}</time><span>${esc(feedText(r))}</span></li>`).join("")
     : `<li class="none">Nothing yet. Repo watch checks every few seconds while <code>watch</code> runs.</li>`;
 }
 
+let lastRecords, lastBuild;
+function stagesFor(records) {
+  if (records !== lastRecords) { lastRecords = records; lastBuild = build(records); }
+  return lastBuild;
+}
+function receiptLinks(actions) {
+  return actions.filter(a => a.status === "done" && /^https:\/\/github\.com\//i.test(a.url || "")).map(a => {
+    const label = a.url.includes("#pullrequestreview-") ? "Published review" :
+      a.what?.includes("draft") ? "Draft pull request" : "GitHub result";
+    return `<a href="${esc(a.url)}" target="_blank" rel="noopener">${label} ↗</a>`;
+  }).join("");
+}
 function renderCase() {
   const has = !!detail;
   $("case-empty").hidden = has; $("case-body").hidden = !has;
   if (!has) return;
-  const recs = detailRecs(), b = build(recs), sum = detail.summary;
+  const recs = detailRecs(), b = stagesFor(recs), sum = detail.summary;
   // follow the run while it moves; a finished run opens on what it delivered, a stopped one where it stopped
   if (!viewPinned || replay) view = replay || b.outcome === "running" || b.outcome === "killed" ? b.current : "deliver";
   const run = recs[0] && recs[recs.length - 1] ? secs(recs[0].t, recs[recs.length - 1].t) : 0;
@@ -718,6 +754,8 @@ function renderCase() {
   $("badge").innerHTML = `<span class="lamp ${lamp}" aria-hidden="true"></span>${esc(replay && b.outcome === "running" ? "Replaying" : OUTCOME[b.outcome] || b.outcome)}`;
   $("case-title").textContent = sum.title;
   $("lede").textContent = lede(b);
+  const links = replay ? "" : receiptLinks(detail.github_actions || []);
+  $("receipts").innerHTML = links; $("receipts").hidden = !links;
   const facts = [["Type", TYPE[sum.type] || sum.type], ["Repository", (b.ev.github && b.ev.github.slug) || sum.repo], ["Started", hhmm(sum.started)],
     ["Took", run ? dur(run) : "under a second"], ["Steps", (b.end && b.end.steps) || last.step || 0], ["Cost", money((b.end && b.end.total_cost_usd) || last.cost_usd || 0)],
     ["Model", [sum.backend, sum.model && `(${sum.model})`].filter(Boolean).join(" ")]];
@@ -749,23 +787,46 @@ async function getJSON(url, opts = {}) {
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
   return r.json();
 }
-async function tick() {
-  try { S = await getJSON("/api/state"); }
-  catch { $("duty-text").textContent = "Lost the connection. Is prOwl still running?"; $("eyes").className = "eyes stop"; return; }
-  if (!pinned || !S.runs.some(r => r.id === selected)) {
-    const live = S.runs.find(r => r.state === "running");
-    const next = (live || S.runs[0] || {}).id || null;
-    if (next !== selected) { stopReplay(); selected = next; viewPinned = false; lastKey = ""; }
+const initialEmpty = $("case-empty").innerHTML;
+const loadSelected = runLoader(
+  (id, signal) => getJSON("/api/run?id=" + encodeURIComponent(id), { signal }),
+  data => { detail = data; $("case-empty").innerHTML = initialEmpty; renderCase(); },
+  () => {
+    detail = null; renderCase();
+    $("case-empty").innerHTML = 'Could not load this run. <button type="button" id="retry-run">Retry</button>';
+  }, STATIC
+);
+function showSelected(force = false) {
+  if (detail && detail.summary.id !== selected) {
+    detail = null; renderCase();
+    $("case-empty").textContent = "Loading selected run…";
   }
-  renderTop(); renderCases();
-  const sum = S.runs.find(r => r.id === selected);
-  const key = sum ? `${sum.id}:${sum.step}:${sum.state}:${sum.verified}:${sum.last_kind}` : "";
-  if (!sum) { detail = null; lastKey = ""; renderCase(); return; }
-  if (key !== lastKey && !replay) {
-    try { detail = await getJSON("/api/run?id=" + encodeURIComponent(selected)); lastKey = key; } catch { return; }
-    renderCase();
-  }
+  return loadSelected(S.runs.find(r => r.id === selected), force);
 }
+$("case-empty").addEventListener("click", e => { if (e.target.id === "retry-run") showSelected(true); });
+let lastState;
+const tick = watchState(async () => {
+  try { S = await getJSON("/api/state"); }
+  catch {
+    lastState = null;
+    $("duty-text").textContent = "Connection lost. Reload or reconnect to try again.";
+    $("eyes").className = "eyes stop";
+    return;
+  }
+  if (!pinned || !S.runs.some(r => r.id === selected)) {
+    const next = (S.runs.find(r => r.state === "running") || (STATIC && S.runs.find(r => r.type === "pull_request")) || S.runs[0] || {}).id || null;
+    if (next !== selected) { stopReplay(); viewPinned = false; selected = next; }
+  }
+  const { now, ...visible } = S;
+  const key = JSON.stringify([visible, selected]);
+  if (lastState !== key) {
+    renderTop();
+    renderCases();
+    if (detail && !replay) $("safety").innerHTML = safetyHtml(stagesFor(detail.records), detail.records);
+    lastState = key;
+  }
+  if (!replay) await showSelected();
+}, !STATIC);
 
 function stopReplay() { if (replay) { clearTimeout(replay.timer); replay = null; } }
 function stepReplay() {
@@ -779,11 +840,24 @@ function stepReplay() {
 }
 
 /* ---------- events ---------- */
+function chooseRun(id) {
+  stopReplay(); selected = id; pinned = true; viewPinned = false;
+  history.replaceState(null, "", `#run=${encodeURIComponent(id)}`);
+  renderCases(); showSelected();
+}
+$("case-picker").addEventListener("change", e => chooseRun(e.target.value));
 $("case-list").addEventListener("click", e => {
-  const b = e.target.closest("button[data-id]"); if (!b) return;
-  stopReplay(); selected = b.dataset.id; pinned = true; viewPinned = false; lastKey = ""; history.replaceState(null, "", `#run=${encodeURIComponent(selected)}`); tick();
+  const button = e.target.closest("button[data-id]");
+  if (button) chooseRun(button.dataset.id);
 });
-$("chips").addEventListener("click", e => { const b = e.target.closest("button[data-f]"); if (!b) return; filter = b.dataset.f; renderCases(); });
+$("chips").addEventListener("click", e => {
+  const button = e.target.closest("button[data-f]");
+  if (!button) return;
+  filter = button.dataset.f;
+  const matches = S.runs.filter(r => !filter || r.type === filter);
+  if (matches.length && !matches.some(r => r.id === selected)) chooseRun(matches[0].id);
+  else renderCases();
+});
 $("line").addEventListener("click", e => {
   const b = e.target.closest("button[data-k]"); if (!b) return;
   view = b.dataset.k; viewPinned = true; renderCase(); $("line").querySelector(`[data-k="${view}"]`).focus();
@@ -806,13 +880,15 @@ $("replay").addEventListener("click", () => {
 });
 $("stop").addEventListener("click", async () => {
   $("stop").disabled = true;
-  try { await getJSON("/api/kill", { method: "POST" }); } catch (err) { alert("Could not stop: " + err.message); }
+  $("action-error").hidden = true;
+  try { await getJSON("/api/kill", { method: "POST" }); } catch (err) { $("action-error").hidden = false; $("action-error").textContent = "Could not stop: " + err.message; $("stop").disabled = false; }
   tick();
 });
 $("banner").addEventListener("click", async e => {
   const btn = e.target.closest("#resume"); if (!btn) return;
   btn.disabled = true;
-  try { await getJSON("/api/resume", { method: "POST" }); } catch (err) { alert("Could not resume: " + err.message); btn.disabled = false; }
+  $("action-error").hidden = true;
+  try { await getJSON("/api/resume", { method: "POST" }); } catch (err) { $("action-error").hidden = false; $("action-error").textContent = "Could not resume: " + err.message;  btn.disabled = false; }
   tick();
 });
 /* the published copy: re-hash a trace in the browser, the same chain prowl audit checks */
@@ -844,10 +920,9 @@ if (hash.get("run")) { selected = hash.get("run"); pinned = true; }
 if (STATIC) {
   document.querySelector(".bar nav").hidden = true;
   document.querySelector(".watch").hidden = true;
-  $("intro").innerHTML = "These are real runs of prOwl, recorded and published from its repository: live work on a GitHub repo first, then the eval scenarios. Pick a case and follow it along the line. Select any station to see what the agent did there and why, and re-check any trace's hash chain right in your browser. Source and setup: <a href=\"https://github.com/TushxrTxndon/PROwl\">github.com/TushxrTxndon/PROwl</a>.";
+  $("intro").innerHTML = 'Explore a recorded run, inspect the evidence, or replay each decision. <a href="https://github.com/TushxrTxndon/prOwl">View source ↗</a>';
 }
 tick().then(() => { if (hash.get("replay") === "1" && detail && detail.summary.state !== "running") $("replay").click(); });
-if (!STATIC) setInterval(tick, 1500);
 </script>
 </body>
 </html>
