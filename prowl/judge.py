@@ -22,6 +22,7 @@ EVIDENCE = {
     "Held-out reviews": "tests/eval/heldout-traces",
     "Stop drill": "tests/kill/traces",
     "Trap Pack": "tests/trap-pack/traces",
+    "Repeatability": "tests/repeat/traces",
 }
 LEDGER = ROOT / "tests" / "LEDGER.md"
 # Exact inventory and contents of the 26 pre-chain records at 7266e77. New evidence must be chained.

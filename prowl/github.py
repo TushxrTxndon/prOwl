@@ -715,7 +715,11 @@ def _publish(event: dict, res: dict, gh: GitHub | None, live: bool | None, run_e
                 a.update(status="sending", delivery="sending")
                 _write_report(box, acts, live)
                 trace.log("github_dispatch", what=a["what"], live=True)
-                assert_live(run_epoch, a["what"])
+                try:
+                    assert_live(run_epoch, a["what"])
+                except Cancelled:
+                    a.pop("delivery", None)  # stopped before the call: known not sent, so a retry is safe
+                    raise
                 if a["do"] == "push":
                     _git(repo, *CRED, "push", "-q", "origin", f"refs/heads/{a['branch']}:refs/heads/{a['branch']}",
                          run_epoch=run_epoch)

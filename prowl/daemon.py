@@ -121,6 +121,25 @@ def _notify_webhook(event: dict, res: dict) -> None:
         Trace(res["run_id"]).log("webhook_error", error=f"{type(e).__name__}: {e}"[:300])
 
 
+def _settle_stopped_publish(event: dict, res: dict, entry: dict) -> None:
+    """Stop landed while publishing. If the draft PR never reached GitHub, record the run as stopped so the
+    watcher retries the commit (a "fix proposed" entry would make it skip the commit as already handled),
+    and remove the fix branch if it was never pushed either. A delivered or uncertain write is left alone."""
+    try:
+        acts = json.loads((OUTBOX / res["run_id"] / "github.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        acts = []
+    sent = lambda a: a.get("status") == "done" or a.get("delivery") == "unknown"
+    if any(sent(a) for a in acts if a.get("do") != "push"):
+        return
+    if res.get("branch") and not any(sent(a) for a in acts if a.get("do") == "push"):
+        subprocess.run([*GIT, "-C", str(ROOT / event["repo"]), "branch", "-D", res["branch"]], capture_output=True)
+        res["branch"], entry["branch"] = None, None
+    res["outcome"] = entry["outcome"] = "killed"
+    entry["publish_cancelled"] = True
+    memory.record(event["repo"], **entry)
+
+
 def handle(event: dict, backend=None, retry: bool = True, save_publication=None, *, run_epoch: int | None = None) -> dict:
     """Run one event end to end. Returns the run result plus what was recorded about it."""
     if run_epoch is None:
@@ -164,6 +183,8 @@ def handle(event: dict, backend=None, retry: bool = True, save_publication=None,
             requeue(event, delay_s=60 * event.get("attempt", 1))
     else:
         memory.record(event["repo"], **entry)
+        if event.get("github") and res["outcome"] != "killed" and not is_live(run_epoch):
+            _settle_stopped_publish(event, res, entry)  # stopped after verification, before anything was published
         if event.get("github") and res["outcome"] != "killed" and is_live(run_epoch):
             publication = {**res, **entry}
             if save_publication is not None:
@@ -177,8 +198,12 @@ def handle(event: dict, backend=None, retry: bool = True, save_publication=None,
                 res["outcome"] = "killed"
                 entry["outcome"] = "killed"
                 entry["publish_cancelled"] = True
+                if not is_live(run_epoch):
+                    _settle_stopped_publish(event, res, entry)
             except Exception as e:  # posting results must never take the watcher down
                 Trace(res["run_id"]).log("github_publish", what="publish", status=f"failed: {type(e).__name__}: {e}"[:300])
+            if not is_live(run_epoch):
+                _settle_stopped_publish(event, res, entry)
         if res["outcome"] != "killed" and is_live(run_epoch):
             try:
                 _notify_webhook(event, {**res, **entry})

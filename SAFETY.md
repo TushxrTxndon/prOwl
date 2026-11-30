@@ -44,6 +44,8 @@ Every item below is enforced in code. `tests/test_guardrails.py`, `tests/test_e2
 - **during a test run**: the whole test process tree is killed (Win32 Job Object with `taskkill` fallback on Windows; process group `SIGKILL` on POSIX), and in Docker the container is killed by name;
 - **during the independent re-test**: it is stopped and recorded as not run, never as a failed fix.
 
+`python -m prowl stopsweep` presses Stop after every one of the 19 events of a full fix-and-publish run (Docker tests, a real Git remote, a counting GitHub transport) and checks that nothing is written after the click, no unpushed branch is left behind, the trace stays intact, and Resume ends with exactly one draft PR. All 19 points pass. [Sweep results](tests/sweep/RESULTS.md)
+
 `python -m prowl killbench` measures actual HTTP socket closure, host process-tree termination, and Docker container removal. The report gives the median and range for each workload. [Benchmark results](tests/kill/RESULTS.md)
 
 `python -m prowl demo-kill` presses the monitor's Stop button during a real commit and writes a receipt with 0 commits, 0 branches and 0 GitHub writes, a publish refused as stale after resume, and an intact signed audit. [Stop receipt](docs/kill-receipt.json)

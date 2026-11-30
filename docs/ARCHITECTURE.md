@@ -50,7 +50,9 @@ flowchart LR
 
 | Check | Module | Runs in CI |
 | --- | --- | --- |
-| 235 unit and end-to-end test cases with a scripted model | `tests/` | Yes, Linux and Windows |
+| 239 unit and end-to-end test cases with a scripted model | `tests/` | Yes, Linux and Windows |
+| Repeatability: one broken commit, five fresh live runs | `repeat.py` | Recorded; chains checked by `judge` |
+| Stop sweep: Stop after every event of a full run | `stopsweep.py` | Run locally with Docker |
 | 10 eval scenarios, 7 of them judgment calls, replayed from live recordings | `evals.py`, `scenarios.py` | Yes, through `judge` |
 | Kill switch at a real Git commit, with a signed receipt | `kill_demo.py`, `killbench.py` | Yes, through `judge` |
 | The Agentware Trap Pack, 20 hostile inputs | `trap.py` | Recorded live; verdicts checked by `judge` |

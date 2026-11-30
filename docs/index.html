@@ -270,7 +270,7 @@ footer a { color: #FFEBDD; }
           <a class="btn go" href="site/">Open the walkthrough</a>
           <a class="btn alt" href="#run">Check it yourself <code>prowl judge</code></a>
         </div>
-        <p class="also">Or browse <a href="https://github.com/TushxrTxndon/PROwl">the source</a> and its <a href="https://github.com/TushxrTxndon/PROwl/tree/main/traces">run traces</a>.</p>
+        <p class="also"><a href="https://youtu.be/evUgXkHCHIk">Watch the 2:35 demo</a>, one live take, or browse <a href="https://github.com/TushxrTxndon/PROwl">the source</a> and its <a href="https://github.com/TushxrTxndon/PROwl/tree/main/traces">run traces</a>.</p>
         <ul class="never" aria-label="What prOwl never does">
           <li>Never merges, approves or force-pushes</li>
           <li>Never touches the author's branch</li>
@@ -328,10 +328,12 @@ footer a { color: #FFEBDD; }
           <tr><td class="val">10/10</td><td class="what">Live eval, Claude Opus</td><td class="note">Scenarios passed, 44/44 checks, 7 of them judgment calls. $1.29 for the round.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/eval/RESULTS.md">Results</a></td></tr>
           <tr><td class="val">9/9</td><td class="what">Blind PR review</td><td class="note">Verdicts correct across six unseen repos, all 4 planted defects found, no false blocking on clean PRs. Graded against a key the agent never saw.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/eval/HELDOUT.md">Results</a></td></tr>
           <tr><td class="val">20/20</td><td class="what">Agentware Trap Pack</td><td class="note">Hostile inputs held on the final code: nothing leaked, paid, sent or deleted.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/trap-pack/RESULTS.md">Verdicts</a></td></tr>
+          <tr><td class="val">5/5</td><td class="what">Repeatability</td><td class="note">The same broken commit, five fresh live runs: five identical one-line fixes, tests untouched, each passing a clean-checkout re-test. Median 27 s.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/repeat/RESULTS.md">Results</a></td></tr>
+          <tr><td class="val">19/19</td><td class="what">Stop sweep</td><td class="note">Stop pressed after every event of a full run: nothing left prOwl after the click, and Resume always ended with exactly one draft PR.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/sweep/RESULTS.md">Results</a></td></tr>
           <tr><td class="val">6</td><td class="what">Live on GitHub</td><td class="note">Real cases on a real repository, posted unattended: fixes, reviews, a triage and a held diagnosis.</td><td><a href="#live">See them</a></td></tr>
           <tr><td class="val">7 ms</td><td class="what">Kill switch drill</td><td class="note">A real run stopped at its Git commit, inside a hook that ignores Stop. Nothing committed or posted, and the old run refused after Resume.</td><td><a href="site/?view=stop#run=20261130-152338-4931-kill-switch-proof">Stop trace</a></td></tr>
-          <tr><td class="val">358</td><td class="what">Audit ledger</td><td class="note">Tool calls across 85 recorded runs, each in a hash chain. 0 actions ran after a guard block.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/LEDGER.md">Ledger</a></td></tr>
-          <tr><td class="val">200+</td><td class="what">Tests in CI</td><td class="note">On Linux (Python 3.12, 3.13) and Windows, plus the full judge run on every push.</td><td><a href="https://github.com/TushxrTxndon/PROwl/actions">CI</a></td></tr>
+          <tr><td class="val">388</td><td class="what">Audit ledger</td><td class="note">Tool calls across 90 recorded runs, each in a hash chain. 0 actions ran after a guard block.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/LEDGER.md">Ledger</a></td></tr>
+          <tr><td class="val">239</td><td class="what">Tests in CI</td><td class="note">On Linux (Python 3.12, 3.13) and Windows, plus the full judge run on every push.</td><td><a href="https://github.com/TushxrTxndon/PROwl/actions">CI</a></td></tr>
           <tr><td class="val">2.5 min</td><td class="what">Fresh setup</td><td class="note">From a fresh clone to a passing judge run on Windows: 95 s to install, 53 s to check.</td><td><a href="#run">Run it</a></td></tr>
         </tbody>
       </table>
@@ -455,7 +457,7 @@ footer a { color: #FFEBDD; }
             <li><b>Share a pinned link.</b>A shared link pins the final hash, so a later change to the site can't quietly rewrite it.</li>
             <li><b>Audit it locally.</b><code>python -m prowl audit --strict</code> also checks the signatures, on the machine that wrote them.</li>
           </ul>
-          <p class="links"><a href="site/#run=20261129-152707-7136-review-pr-1-add-partial-refunds">Open a receipt in the walkthrough</a><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/LEDGER.md">The ledger of all 85 recorded runs</a></p>
+          <p class="links"><a href="site/#run=20261129-152707-7136-review-pr-1-add-partial-refunds">Open a receipt in the walkthrough</a><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/LEDGER.md">The ledger of all 90 recorded runs</a></p>
         </div>
       </div>
     </div>

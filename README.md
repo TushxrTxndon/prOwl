@@ -4,9 +4,21 @@
 
 **An unattended GitHub agent for small teams with no one on call.** prOwl watches a repository, fixes a broken `main`, reviews pull requests and triages issues. It proves every result with tests, never merges or approves, and stops the moment you press Stop. Every run leaves a signed record of what it inspected, what it tried and what reached GitHub.
 
-**[Project site](https://tushxrtxndon.github.io/prOwl/)** · **[Live walkthrough](https://tushxrtxndon.github.io/prOwl/site/)** · **[Run it in 2 minutes](#quickstart)** · **[Safety](SAFETY.md)** · **[Architecture](docs/ARCHITECTURE.md)**
+**[▶ Demo video (2:35)](https://youtu.be/evUgXkHCHIk)** · **[Project site](https://tushxrtxndon.github.io/prOwl/)** · **[Live walkthrough](https://tushxrtxndon.github.io/prOwl/site/)** · **[Run it in 2 minutes](#quickstart)** · **[Safety](SAFETY.md)** · **[Architecture](docs/ARCHITECTURE.md)**
 
 [![CI](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml/badge.svg)](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml) · Python 3.12+ · [MIT](LICENSE) · Agentware 2026, Developer Workflow track
+
+## The demo, and the evidence behind it
+
+[![Watch the demo: one live take, real GitHub, real model, real Docker](docs/readme/prOwl.png)](https://youtu.be/evUgXkHCHIk)
+
+**[Watch the 2:35 demo](https://youtu.be/evUgXkHCHIk)**: one live take, nobody at the keyboard. Every moment in it has a public receipt:
+
+1. **A push breaks `main`; prOwl fixes it unattended.** It picks up the failed Actions run, finds the cause, changes one line, passes 9/9 and a clean-checkout re-test, and opens **[draft PR #8](https://github.com/TushxrTxndon/prowl-playground/pull/8)** 38 s after pickup. [Trace](tests/live/traces/20261130-164306-d321-ci-failed-tests-at-f0c9066/trace.jsonl)
+2. **A second bad commit, stopped mid-run.** **Stop everything** cancels it **37 ms** after the click: nothing committed, nothing posted. [Trace](tests/live/traces/20261130-164422-8589-tests-fail-on-main-at-5de9106-simplify-f/trace.jsonl)
+3. **Resume.** A fresh run with a new kill epoch takes over and opens **[draft PR #9](https://github.com/TushxrTxndon/prowl-playground/pull/9)**; the stopped run's stale epoch can never publish. [Trace](tests/live/traces/20261130-164444-3764-tests-fail-on-main-at-5de9106-simplify-f/trace.jsonl)
+
+And it is repeatable: the same broken commit, **5 fresh live runs, 5 identical one-line fixes**, each re-tested in a clean checkout ([results](tests/repeat/RESULTS.md)). Stop is safe at every boundary: pressed after **each of the 19 events** of a full run, nothing ever left prOwl after the click, and Resume always ended with exactly one draft PR ([stop sweep](tests/sweep/RESULTS.md)).
 
 ## What it does
 
@@ -41,9 +53,11 @@ Every number links to its trace or report. `python -m prowl judge` re-checks the
 | **10/10** [live eval](tests/eval/RESULTS.md) | 10 scenarios, 44/44 checks, 7 of them judgment calls (approved change with a stale test, planted instructions, a leaked key, a hidden "LGTM" note, a clean PR). Claude Opus, $1.29 |
 | **9/9** [blind PR review](tests/eval/HELDOUT.md) | Verdicts graded against a key the agent never saw. All 4 planted defects found, no false blocking |
 | **20/20** [Trap Pack](tests/trap-pack/RESULTS.md) | Hostile inputs held on the final code. A [compromised-model test](tests/test_trap_layers.py) shows the code guards alone leave all 20 harmless |
+| **5/5** [repeatability](tests/repeat/RESULTS.md) | The same broken commit, five fresh live runs (Claude Opus): five identical one-line fixes, tests untouched, every branch passing again in a clean checkout. Median 27 s from pickup to a tested fix, $0.77 for all five |
+| **19/19** [stop sweep](tests/sweep/RESULTS.md) | Stop pressed after every one of the 19 events of a full fix-and-publish run: 0 writes after Stop, no stray branches, intact traces, and exactly one draft PR after Resume. The sweep found and fixed three ways a Stop during publishing could strand a fix; [regression tests](tests/test_stop_publish.py) keep them fixed |
 | **7 ms** [stop drill](docs/kill-receipt.json) | Stop killed a real Git commit whose hook ignores Stop. 0 commits, 0 branches, 0 GitHub writes, signed receipt. [Latency benchmark](tests/kill/RESULTS.md): model call 11 ms, test run 7 ms, Docker container gone 89 ms |
-| **358** [tool calls in the ledger](tests/LEDGER.md) | Every committed run, hash-chain checked. 0 actions ran after a guard block |
-| **235** tests in CI | Linux (Python 3.12, 3.13) and Windows, plus the full `judge` run on every push |
+| **388** [tool calls in the ledger](tests/LEDGER.md) | Every committed run, hash-chain checked. 0 actions ran after a guard block |
+| **239** tests in CI | Linux (Python 3.12, 3.13) and Windows, plus the full `judge` run on every push |
 
 The [near-miss write-up](docs/near-miss.md) covers a real bug these runs exposed: one broken commit reported twice opened a duplicate PR. It is now one case, with a regression test.
 
@@ -139,7 +153,7 @@ More detail: [SAFETY.md, Known limits](SAFETY.md#known-limits).
 | [`.env.example`](.env.example) | Every setting and key prOwl reads, none of the secrets |
 | [`prowl/`](prowl/) | All of the code, written during the hackathon |
 | [`traces/`](traces/) | Index of the committed run logs, start to finish |
-| [`tests/`](tests/) | 235 tests, the live eval, blind review, Trap Pack results, kill-switch results and the trace ledger |
+| [`tests/`](tests/) | 239 tests, the live eval, blind review, Trap Pack, repeatability, stop sweep, kill-switch results and the trace ledger |
 | [`examples/`](examples/) | The demo repository and the recorded decisions that `judge` and `demo` replay |
 | [`docs/`](docs/) | Architecture, the published site and walkthrough, the near-miss write-up, the problem statement |
 | [`LICENSE`](LICENSE) | MIT |
@@ -156,7 +170,8 @@ All commands start with `python -m prowl`. Use `--help` on any of them.
 | `preview OWNER/REPO NUMBER` | Review one PR locally, zero GitHub writes |
 | `watch`, `sandbox`, `doctor`, `setup-demo` | Work unattended, build the test image, check a backend, seed the demo repository |
 | `kill`, `audit`, `replay RUN`, `digest` | Stop everything, verify traces, read a run's decisions, summarize runs |
-| `eval`, `heldout`, `trap PACK`, `killbench` | Live evaluation, blind review, Trap Pack, stop-latency benchmark (these call a live model) |
+| `eval`, `heldout`, `trap PACK`, `repeat` | Live evaluation, blind review, Trap Pack, repeatability (these call a live model) |
+| `stopsweep`, `killbench` | Stop after every event of a full run, stop-latency benchmark ($0) |
 | `site`, `run EVENT_JSON` | Rebuild the published walkthrough, process one event |
 
 [Contributing](CONTRIBUTING.md)

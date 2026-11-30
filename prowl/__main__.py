@@ -182,6 +182,9 @@ def main() -> None:
     proof.add_argument("--manual", action="store_true", help="wait for clicks in the live monitor")
     proof.add_argument("--port", type=int, default=0, help="monitor port (default: an available local port)")
     proof.add_argument("--evidence-dir", type=Path, help="copy the verified receipt and trace into this directory")
+    sub.add_parser("stopsweep", help="press Stop after every event of a full run and check nothing leaks ($0, needs Docker)")
+    rep = sub.add_parser("repeat", help="repeatability benchmark: one broken commit, N fresh live runs (calls a live model)")
+    rep.add_argument("--trials", type=int, default=5)
     judge = sub.add_parser("judge", help="run the keyless replay, strict audit and Git commit stop drill in isolation")
     judge.add_argument("--refresh-ledger", action="store_true", help="regenerate tests/LEDGER.md from the recorded traces")
     sub.add_parser("monitor", help="serve the live monitor only")
@@ -273,6 +276,12 @@ def main() -> None:
     elif a.cmd == "demo-kill":
         from .kill_demo import run_demo
         raise SystemExit(run_demo(a.port, a.manual, a.evidence_dir))
+    elif a.cmd == "stopsweep":
+        from .stopsweep import run as sweep_run
+        raise SystemExit(sweep_run())
+    elif a.cmd == "repeat":
+        from .repeat import run as repeat_run
+        raise SystemExit(repeat_run(a.trials))
     elif a.cmd == "judge":
         from .judge import run
         raise SystemExit(run(refresh_ledger=a.refresh_ledger))
