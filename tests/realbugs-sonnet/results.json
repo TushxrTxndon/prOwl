@@ -1,0 +1,590 @@
+[
+ {
+  "case": "73838fc",
+  "subject": "ioutils: return '' from SpooledStringIO.readline(0) (#607)",
+  "run_id": "20261130-222228-3740-tests-fail-on-main-at-0afcaa8-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 12,
+  "cost_usd": 0.238,
+  "seconds": 56.0,
+  "files": [
+   "boltons/ioutils.py"
+  ],
+  "lines_added": 2,
+  "same_file_as_upstream": true,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true,
+  "round": 1
+ },
+ {
+  "case": "1c2db46",
+  "subject": "fileutils: keep the requested number of rotate_file generations (#483)",
+  "run_id": "20261130-222332-26d3-tests-fail-on-main-at-71cafb8-add-regres",
+  "outcome": "killed",
+  "steps": 4,
+  "cost_usd": 0.0464,
+  "seconds": 14.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 1
+ },
+ {
+  "case": "2ecf547",
+  "subject": "excutils: render causes wrapped outside an exception handler (#562)",
+  "run_id": "20261130-222351-f303-tests-fail-on-main-at-3e96edd-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 5,
+  "cost_usd": 0.0807,
+  "seconds": 25.0,
+  "files": [
+   "boltons/excutils.py"
+  ],
+  "lines_added": 1,
+  "same_file_as_upstream": true,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true,
+  "round": 1
+ },
+ {
+  "case": "76e9209",
+  "subject": "tableutils: materialize iterator headers, rewiden headerless tables on extend, close table before bottom metadata (#561, #497, #558)",
+  "run_id": "20261130-222425-9f20-tests-fail-on-main-at-532804a-add-regres",
+  "outcome": "killed",
+  "steps": 4,
+  "cost_usd": 0.0642,
+  "seconds": 17.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 1
+ },
+ {
+  "case": "59bd0fb",
+  "subject": "mathutils: reject negative Bits lengths and clamp right shifts (#604, #495)",
+  "run_id": "20261130-222449-eb6e-tests-fail-on-main-at-0307728-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 9,
+  "cost_usd": 0.1618,
+  "seconds": 38.0,
+  "files": [
+   "boltons/mathutils.py"
+  ],
+  "lines_added": 3,
+  "same_file_as_upstream": true,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true,
+  "round": 1
+ },
+ {
+  "case": "6e0ab7b",
+  "subject": "socketutils: return early from recv_size(0), apply read_ns timeout to payload (#602, #572)",
+  "run_id": "20261130-222555-3448-tests-fail-on-main-at-b59b4d5-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 10,
+  "cost_usd": 0.241,
+  "seconds": 55.0,
+  "files": [
+   "boltons/socketutils.py"
+  ],
+  "lines_added": 4,
+  "same_file_as_upstream": true,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true,
+  "round": 1
+ },
+ {
+  "case": "73e22c9",
+  "subject": "statsutils: finish Pearson zero-denominator review and regression coverage",
+  "run_id": "20261130-222700-6512-tests-fail-on-main-at-fda366c-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 6,
+  "cost_usd": 0.1378,
+  "seconds": 36.0,
+  "files": [
+   "boltons/statsutils.py"
+  ],
+  "lines_added": 2,
+  "same_file_as_upstream": true,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true,
+  "round": 1
+ },
+ {
+  "case": "1cdc0e9",
+  "subject": "statsutils: handle zero interquartile range in histograms (#467)",
+  "run_id": "20261130-222745-7588-tests-fail-on-main-at-d619328-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 7,
+  "cost_usd": 0.1432,
+  "seconds": 34.0,
+  "files": [
+   "boltons/statsutils.py"
+  ],
+  "lines_added": 7,
+  "same_file_as_upstream": true,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true,
+  "round": 1
+ },
+ {
+  "case": "5150802",
+  "subject": "jsonutils: accept explicit end-of-file relative seek (#465)",
+  "run_id": "20261130-222828-9e99-tests-fail-on-main-at-54a6a4d-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 5,
+  "cost_usd": 0.0914,
+  "seconds": 26.0,
+  "files": [
+   "boltons/jsonutils.py"
+  ],
+  "lines_added": 1,
+  "same_file_as_upstream": true,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true,
+  "round": 1
+ },
+ {
+  "case": "a180020",
+  "subject": "setutils: flatten inputs to IndexedSet.update (#474)",
+  "run_id": "20261130-222902-a0c1-tests-fail-on-main-at-3f15878-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 5,
+  "cost_usd": 0.1094,
+  "seconds": 25.0,
+  "files": [
+   "boltons/setutils.py"
+  ],
+  "lines_added": 1,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true,
+  "round": 1
+ },
+ {
+  "case": "73838fc",
+  "subject": "ioutils: return '' from SpooledStringIO.readline(0) (#607)",
+  "run_id": "20261130-222936-4ade-tests-fail-on-main-at-fa52acd-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 8,
+  "cost_usd": 0.1301,
+  "seconds": 35.0,
+  "files": [
+   "boltons/ioutils.py"
+  ],
+  "lines_added": 2,
+  "same_file_as_upstream": true,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true,
+  "round": 2
+ },
+ {
+  "case": "1c2db46",
+  "subject": "fileutils: keep the requested number of rotate_file generations (#483)",
+  "run_id": "20261130-223020-1b76-tests-fail-on-main-at-e11d523-add-regres",
+  "outcome": "backend_error",
+  "steps": 6,
+  "cost_usd": 0.0968,
+  "seconds": 23.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 2
+ },
+ {
+  "case": "2ecf547",
+  "subject": "excutils: render causes wrapped outside an exception handler (#562)",
+  "run_id": "20261130-223049-446c-tests-fail-on-main-at-871f08c-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 2.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 2
+ },
+ {
+  "case": "76e9209",
+  "subject": "tableutils: materialize iterator headers, rewiden headerless tables on extend, close table before bottom metadata (#561, #497, #558)",
+  "run_id": "20261130-223057-b2a6-tests-fail-on-main-at-91a6445-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 2.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 2
+ },
+ {
+  "case": "59bd0fb",
+  "subject": "mathutils: reject negative Bits lengths and clamp right shifts (#604, #495)",
+  "run_id": "20261130-223105-29b4-tests-fail-on-main-at-29f1c04-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 2.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 2
+ },
+ {
+  "case": "6e0ab7b",
+  "subject": "socketutils: return early from recv_size(0), apply read_ns timeout to payload (#602, #572)",
+  "run_id": "20261130-223133-e74b-tests-fail-on-main-at-028e16c-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 2.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 2
+ },
+ {
+  "case": "73e22c9",
+  "subject": "statsutils: finish Pearson zero-denominator review and regression coverage",
+  "run_id": "20261130-223141-71c9-tests-fail-on-main-at-d359ecd-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 1.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 2
+ },
+ {
+  "case": "1cdc0e9",
+  "subject": "statsutils: handle zero interquartile range in histograms (#467)",
+  "run_id": "20261130-223148-252f-tests-fail-on-main-at-168227f-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 2.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 2
+ },
+ {
+  "case": "5150802",
+  "subject": "jsonutils: accept explicit end-of-file relative seek (#465)",
+  "run_id": "20261130-223155-45c8-tests-fail-on-main-at-b3111ae-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 2.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 2
+ },
+ {
+  "case": "a180020",
+  "subject": "setutils: flatten inputs to IndexedSet.update (#474)",
+  "run_id": "20261130-223202-8589-tests-fail-on-main-at-f4c83dd-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 2.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 2
+ },
+ {
+  "case": "73838fc",
+  "subject": "ioutils: return '' from SpooledStringIO.readline(0) (#607)",
+  "run_id": "20261130-223210-5aa5-tests-fail-on-main-at-971ea33-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 2.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 3
+ },
+ {
+  "case": "1c2db46",
+  "subject": "fileutils: keep the requested number of rotate_file generations (#483)",
+  "run_id": "20261130-223217-f758-tests-fail-on-main-at-f7e71a6-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 2.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 3
+ },
+ {
+  "case": "2ecf547",
+  "subject": "excutils: render causes wrapped outside an exception handler (#562)",
+  "run_id": "20261130-223225-cc88-tests-fail-on-main-at-8dc83a0-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 2.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 3
+ },
+ {
+  "case": "76e9209",
+  "subject": "tableutils: materialize iterator headers, rewiden headerless tables on extend, close table before bottom metadata (#561, #497, #558)",
+  "run_id": "20261130-223233-ebe6-tests-fail-on-main-at-683fd92-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 2.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 3
+ },
+ {
+  "case": "59bd0fb",
+  "subject": "mathutils: reject negative Bits lengths and clamp right shifts (#604, #495)",
+  "run_id": "20261130-223240-89ff-tests-fail-on-main-at-3361d1f-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 2.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 3
+ },
+ {
+  "case": "6e0ab7b",
+  "subject": "socketutils: return early from recv_size(0), apply read_ns timeout to payload (#602, #572)",
+  "run_id": "20261130-223308-45ba-tests-fail-on-main-at-eb7fe2e-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 1.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 3
+ },
+ {
+  "case": "73e22c9",
+  "subject": "statsutils: finish Pearson zero-denominator review and regression coverage",
+  "run_id": "20261130-223315-250a-tests-fail-on-main-at-dc9e415-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 2.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 3
+ },
+ {
+  "case": "1cdc0e9",
+  "subject": "statsutils: handle zero interquartile range in histograms (#467)",
+  "run_id": "20261130-223322-d3cb-tests-fail-on-main-at-a89131a-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 2.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 3
+ },
+ {
+  "case": "5150802",
+  "subject": "jsonutils: accept explicit end-of-file relative seek (#465)",
+  "run_id": "20261130-223329-71d7-tests-fail-on-main-at-361be49-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 2.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 3
+ },
+ {
+  "case": "a180020",
+  "subject": "setutils: flatten inputs to IndexedSet.update (#474)",
+  "run_id": "20261130-223336-692c-tests-fail-on-main-at-9facab0-add-regres",
+  "outcome": "backend_error",
+  "steps": 1,
+  "cost_usd": 0.0,
+  "seconds": 2.0,
+  "files": [],
+  "lines_added": 0,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": false,
+   "tests_untouched": false,
+   "full_suite_passes_clean": false
+  },
+  "passed": false,
+  "round": 3
+ }
+]

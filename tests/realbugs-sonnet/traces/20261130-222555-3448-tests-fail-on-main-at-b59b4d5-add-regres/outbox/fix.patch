@@ -1,0 +1,22 @@
+--- a/boltons/socketutils.py
++++ b/boltons/socketutils.py
+@@ -381,6 +381,8 @@
+         with self._recv_lock:
+             if timeout is _UNSET:
+                 timeout = self.timeout
++            if size == 0:
++                return b''
+             chunks = []
+             total_bytes = 0
+             try:
+@@ -690,8 +692,8 @@
+ 
+         if size > maxsize:
+             raise NetstringMessageTooLong(size, maxsize)
+-        payload = self.bsock.recv_size(size)
+-        if self.bsock.recv(1) != b',':
++        payload = self.bsock.recv_size(size, timeout=timeout)
++        if self.bsock.recv(1, timeout=timeout) != b',':
+             raise NetstringProtocolError("expected trailing ',' after message")
+ 
+         return payload

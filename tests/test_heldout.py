@@ -1,6 +1,4 @@
 """Tests for the automated 6-repo blind held-out PR benchmark runner (prowl/heldout.py)."""
-import json
-from pathlib import Path
 
 from prowl import heldout, trace
 from prowl.models import ScriptedBackend

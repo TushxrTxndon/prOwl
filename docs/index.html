@@ -334,8 +334,9 @@ footer a { color: #FFEBDD; }
           <tr><td class="val">19/19</td><td class="what">Stop sweep</td><td class="note">Stop pressed after every event of a full run: nothing left prOwl after the click, and Resume always ended with exactly one draft PR.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/sweep/RESULTS.md">Results</a></td></tr>
           <tr><td class="val">8</td><td class="what">Live on GitHub</td><td class="note">Real cases on a real repository, posted unattended: fix PRs (including the two in the demo video), reviews, a triage and a held diagnosis.</td><td><a href="#live">See them</a></td></tr>
           <tr><td class="val">7 ms</td><td class="what">Kill switch drill</td><td class="note">A real run stopped at its Git commit, inside a hook that ignores Stop. Nothing committed or posted, and the old run refused after Resume.</td><td><a href="site/?view=stop#run=20261130-152338-4931-kill-switch-proof">Stop trace</a></td></tr>
-          <tr><td class="val">476</td><td class="what">Audit ledger</td><td class="note">Tool calls across 101 recorded runs, each in a hash chain. 0 actions ran after a guard block.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/LEDGER.md">Ledger</a></td></tr>
-          <tr><td class="val">250</td><td class="what">Tests in CI</td><td class="note">On Linux (Python 3.12, 3.13) and Windows, plus the full judge run on every push.</td><td><a href="https://github.com/TushxrTxndon/PROwl/actions">CI</a></td></tr>
+          <tr><td class="val">0/10,000</td><td class="what">Guard escapes</td><td class="note">A seeded run drove seven categories of synthetic tool calls through the real dispatcher. The fixture and workspace stayed unchanged.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/fuzz/RESULTS.md">Results</a></td></tr>
+          <tr><td class="val">554</td><td class="what">Audit ledger</td><td class="note">Tool calls across 131 runs, including 105 verified hash chains and 26 legacy records with pinned fingerprints.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/LEDGER.md">Ledger</a></td></tr>
+          <tr><td class="val">253</td><td class="what">Tests in CI</td><td class="note">Linux and Windows tests use hash-locked dependencies. CI also runs Ruff and the full judge command.</td><td><a href="https://github.com/TushxrTxndon/PROwl/actions">CI</a></td></tr>
           <tr><td class="val">2.5 min</td><td class="what">Fresh setup</td><td class="note">From a fresh clone to a passing judge run on Windows: 95 s to install, 53 s to check.</td><td><a href="#run">Run it</a></td></tr>
         </tbody>
       </table>
@@ -459,7 +460,7 @@ footer a { color: #FFEBDD; }
             <li><b>Share a pinned link.</b>A shared link pins the final hash, so a later change to the site can't quietly rewrite it.</li>
             <li><b>Audit it locally.</b><code>python -m prowl audit --strict</code> also checks the signatures, on the machine that wrote them.</li>
           </ul>
-          <p class="links"><a href="site/#run=20261129-152707-7136-review-pr-1-add-partial-refunds">Open a receipt in the walkthrough</a><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/LEDGER.md">The ledger of all 101 recorded runs</a></p>
+          <p class="links"><a href="site/#run=20261129-152707-7136-review-pr-1-add-partial-refunds">Open a receipt in the walkthrough</a><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/LEDGER.md">Recorded run ledger</a></p>
         </div>
       </div>
     </div>
@@ -471,7 +472,7 @@ footer a { color: #FFEBDD; }
       <p class="intro">No key, no model, no GitHub account. About a minute, and it exits nonzero if anything on this page stops being true.</p>
       <pre class="run"><code>git clone https://github.com/TushxrTxndon/PROwl.git &amp;&amp; cd PROwl
 python -m venv .venv &amp;&amp; . .venv/bin/activate   <span class="c"># Windows: .venv\Scripts\activate</span>
-pip install -r requirements.txt
+python -m pip install --require-hashes -r requirements.lock
 python -m prowl judge                            <span class="c"># replays 10 scenarios, stops a real run, checks every trace</span></code></pre>
       <div class="cmds">
         <div><h3>Try it</h3><dl>

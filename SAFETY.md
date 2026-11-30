@@ -48,6 +48,8 @@ Every item below is enforced in code. `tests/test_guardrails.py`, `tests/test_e2
 
 `python -m prowl crashtest` runs the watcher in its own process with local Git and Docker and a simulated GitHub API. It SIGKILLs the watcher at five points, including immediately after draft PR acceptance. The restarted watcher restores the publication journal. It confirms pushes against the remote and checks an uncertain draft against GitHub's read-only PR listing. A unique match must have the expected source repository, branch, commit, target branch, and submitted body. Missing or ambiguous evidence leaves the action blocked for inspection. After restart, known unsent actions wait for approval. [Crash results](tests/restart/RESULTS.md)
 
+`python -m prowl fuzz --calls 10000` feeds generated calls through the production tool dispatcher with no model and isolated runtime state. The fixture uses synthetic secrets and checks responses, workspace files, branch creation, and the signed trace. The seeded run recorded zero escapes across seven tested categories. [Fuzz results](tests/fuzz/RESULTS.md)
+
 `python -m prowl killbench` measures actual HTTP socket closure, host process-tree termination, and Docker container removal. The report gives the median and range for each workload. [Benchmark results](tests/kill/RESULTS.md)
 
 `python -m prowl demo-kill` presses the monitor's Stop button during a real commit and writes a receipt with 0 commits, 0 branches and 0 GitHub writes, a publish refused as stale after resume, and an intact signed audit. [Stop receipt](docs/kill-receipt.json)

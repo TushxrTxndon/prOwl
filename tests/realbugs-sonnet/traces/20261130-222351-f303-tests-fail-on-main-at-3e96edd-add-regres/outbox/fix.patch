@@ -1,0 +1,10 @@
+--- a/boltons/excutils.py
++++ b/boltons/excutils.py
+@@ -62,6 +62,7 @@
+     """
+ 
+     cause = None
++    full_trace = None
+ 
+     def __new__(cls, *args, **kw):
+         cause = None

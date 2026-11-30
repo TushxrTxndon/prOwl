@@ -40,7 +40,6 @@ def _worker() -> int:
     from .models import ScriptedBackend
     from . import memory
     from .sentinel import branch_open, git
-    from .tools import OUTBOX
 
     home = trace.HOME
     script = [

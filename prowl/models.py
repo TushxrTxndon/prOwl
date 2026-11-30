@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .trace import cost_of, is_live, killed
+from .trace import cost_of, is_live, killed  # noqa: F401 (re-exported)
 
 
 @dataclass

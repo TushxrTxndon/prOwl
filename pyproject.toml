@@ -6,5 +6,8 @@ requires-python = ">=3.12"
 license = "MIT"
 dependencies = ["anthropic>=2.14", "pytest>=8"]
 
+[dependency-groups]
+ci = ["graphifyy", "ruff==0.14.0"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

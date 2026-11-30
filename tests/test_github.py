@@ -413,7 +413,6 @@ def test_handle_cleans_branch_on_epoch_shift_and_scrubs_verification_failed(tmp_
     make_demo_repo(repo)
     ci = next(e for e in Sentinel([str(repo)], state_file=tmp_path / "s.json").poll() if e["type"] == "ci_failure")
 
-    orig_verify = daemon.verify_branch
 
     def fake_run_and_shift(ev, backend=None):
         res = orig_run(ev, backend)

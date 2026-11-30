@@ -21,7 +21,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from . import guard, review
-from .trace import HOME, ROOT, Cancelled, assert_live, is_live, killed
+from .trace import HOME, ROOT, Cancelled, assert_live, is_live, killed  # noqa: F401 (re-exported)
 
 SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", ".venv", "node_modules"}
 _SAFE_EXAMPLES = {".env.example", ".env.sample", ".env.template"}

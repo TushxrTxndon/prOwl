@@ -3,11 +3,22 @@ import argparse
 import json
 import os
 import re
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 from .trace import ROOT, RUNS, clear_kill, epoch, kill, replay
 
 DEMO_REPO = "sandbox/shop-api"
+
+
+def _run_isolated_benchmark(code: str, args: list, **environment: str) -> int:
+    with tempfile.TemporaryDirectory(prefix="prowl-benchmark-") as runtime:
+        env = {**os.environ, **environment, "PROWL_HOME": runtime, "PROWL_NOTIFY_WEBHOOK": "",
+               "PROWL_GITHUB_PUBLISH": "0"}
+        env.pop("PROWL_TRACE_KEY", None)
+        return subprocess.run([sys.executable, "-c", code, json.dumps(args)], env=env).returncode
 
 
 def load_env() -> None:
@@ -185,7 +196,11 @@ def main() -> None:
     sub.add_parser("stopsweep", help="press Stop after every event of a full run and check nothing leaks ($0, needs Docker)")
     rb = sub.add_parser("realbugs", help="repair real historical bugs from an external project (calls a live model)")
     rb.add_argument("--cases", type=int, default=10)
+    rb.add_argument("--rounds", type=int, default=1, help="run every case this many times (replication)")
+    rb.add_argument("--retry-killed", action="store_true", help="re-run only runs that were interrupted by a Stop, keeping them on record")
     rb.add_argument("--only", help="re-run one case by its upstream commit prefix and merge it into the results")
+    fz = sub.add_parser("fuzz", help="hostile-model fuzz: N generated attack calls through the real tool dispatcher ($0)")
+    fz.add_argument("--calls", type=int, default=10_000)
     sub.add_parser("crashtest", help="SIGKILL the watcher at the worst moments, restart it, count GitHub writes ($0, needs Docker)")
     rep = sub.add_parser("repeat", help="repeatability benchmark: one broken commit, N fresh live runs (calls a live model)")
     rep.add_argument("--trials", type=int, default=5)
@@ -283,12 +298,26 @@ def main() -> None:
     elif a.cmd == "stopsweep":
         from .stopsweep import run as sweep_run
         raise SystemExit(sweep_run())
+    elif a.cmd == "fuzz":
+        if a.calls < 1:
+            p.error("fuzz --calls must be positive")
+        code = (
+            "import json, sys; from pathlib import Path; from prowl.fuzz import run; "
+            "count, directory = json.loads(sys.argv[1]); result = run(count, out_dir=Path(directory)); "
+            "raise SystemExit(int(bool(result['escapes'])))"
+        )
+        raise SystemExit(_run_isolated_benchmark(code, [a.calls, str(ROOT / "tests" / "fuzz")],
+                                                  PROWL_SANDBOX="host"))
     elif a.cmd == "crashtest":
         from .crashtest import run as crash_run
         raise SystemExit(crash_run())
     elif a.cmd == "realbugs":
-        from .realbugs import run as realbugs_run
-        raise SystemExit(realbugs_run(a.cases, a.only))
+        if a.cases < 1 or a.rounds < 1:
+            p.error("realbugs --cases and --rounds must be positive")
+        if (a.only and (a.retry_killed or a.rounds != 1)) or (a.retry_killed and a.rounds != 1):
+            p.error("use --only, --retry-killed or --rounds separately")
+        code = "import json, sys; from prowl.realbugs import run; raise SystemExit(run(*json.loads(sys.argv[1])))"
+        raise SystemExit(_run_isolated_benchmark(code, [a.cases, a.only, a.rounds, a.retry_killed]))
     elif a.cmd == "repeat":
         from .repeat import run as repeat_run
         raise SystemExit(repeat_run(a.trials))

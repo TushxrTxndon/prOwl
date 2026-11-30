@@ -6,7 +6,6 @@ recorded as stopped (so Resume retries it) and must not leave an unpushed branch
 already delivered keeps its record, so the retry does not open a second PR.
 """
 import json
-import subprocess
 
 import pytest
 

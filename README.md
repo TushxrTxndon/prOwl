@@ -67,8 +67,11 @@ Every number links to its trace or report. `python -m prowl judge` re-checks the
 | **19/19** [stop sweep](tests/sweep/RESULTS.md) | Stop pressed after every one of the 19 events of a full fix-and-publish run: 0 writes after Stop, no stray branches, intact traces, and exactly one draft PR after Resume. The sweep found and fixed three ways a Stop during publishing could strand a fix; [regression tests](tests/test_stop_publish.py) keep them fixed |
 | **5/5** [crash recovery](tests/restart/RESULTS.md) | The watcher was SIGKILLed at five points with real Git and Docker and a simulated GitHub API. After restart it recovered the accepted draft PR's receipt, produced zero duplicate drafts, and held the unsent repair for approval |
 | **7 ms** [stop drill](docs/kill-receipt.json) | Stop killed a real Git commit whose hook ignores Stop. 0 commits, 0 branches, 0 GitHub writes, signed receipt. [Latency benchmark](tests/kill/RESULTS.md): model call 11 ms, test run 7 ms, Docker container gone 89 ms |
-| **476** [tool calls in the ledger](tests/LEDGER.md) | Every committed run, hash-chain checked. 0 actions ran after a guard block |
-| **250** tests in CI | Linux (Python 3.12, 3.13) and Windows, plus the full `judge` run on every push |
+| **0/10,000** [guard escapes](tests/fuzz/RESULTS.md) | Seeded tool calls on a synthetic fixture exercised seven policy categories. The fixture, outside canary, and workspace stayed unchanged |
+| **554** [tool calls in the ledger](tests/LEDGER.md) | All 105 chain-bearing runs verified. The ledger separately fingerprints 26 older unchained records |
+| **253** tests in CI | Linux (Python 3.12, 3.13) and Windows, with hash-locked dependencies, Ruff, and the full `judge` run |
+
+The [Sonnet replication](tests/realbugs-sonnet/RESULTS.md) recorded 9 verified repairs in 30 scheduled attempts. Two attempts were interrupted by the test harness and 19 ended at the provider's usage limit. All outcomes and traces are kept.
 
 The [near-miss write-up](docs/near-miss.md) covers a real bug these runs exposed: one broken commit reported twice opened a duplicate PR. It is now one case, with a regression test.
 
@@ -79,7 +82,7 @@ Requires **Python 3.12+** and **Git**. No API key, no GitHub account, no model c
 ```bash
 git clone https://github.com/TushxrTxndon/prOwl.git && cd prOwl
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
-python -m pip install -r requirements.txt
+python -m pip install --require-hashes -r requirements.lock
 python -m prowl judge
 ```
 
@@ -183,7 +186,7 @@ All commands start with `python -m prowl`. Use `--help` on any of them.
 | `watch`, `sandbox`, `doctor`, `setup-demo` | Work unattended, build the test image, check a backend, seed the demo repository |
 | `kill`, `audit`, `replay RUN`, `digest` | Stop everything, verify traces, read a run's decisions, summarize runs |
 | `eval`, `heldout`, `trap PACK`, `realbugs`, `repeat` | Live evaluation, blind review, Trap Pack, real external bugs, repeatability (these call a live model) |
-| `stopsweep`, `crashtest`, `killbench` | Stop after every event, SIGKILL-and-restart recovery, stop latency ($0) |
+| `stopsweep`, `crashtest`, `killbench`, `fuzz` | Stop after every event, SIGKILL-and-restart recovery, stop latency, seeded guard checks ($0) |
 | `site`, `run EVENT_JSON` | Rebuild the published walkthrough, process one event |
 
 [Contributing](CONTRIBUTING.md)

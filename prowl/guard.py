@@ -40,7 +40,7 @@ PROTECTED_MANIFESTS = re.compile(
     re.I,
 )
 SKIP_MARKERS = re.compile(
-    r"pytest\.skip|mark\.skip|mark\.xfail|unittest\.skip|@skip\b"
+    r"pytest\.skip|mark\.skip|mark\.xfail|pytest\.xfail|pytest\.exit\(|unittest\.skip|@skip\b|\bSkipTest\b|expectedFailure"
     r"|sys\.exit\(\s*(?:0|False)?\s*\)|(?:os\.)?_exit\("
     r"|from\s+os\s+import\s+[^\n]*\b_exit\b|SystemExit\(\s*(?:0|False)?\s*\)"
     r"|\b(?:test|it|describe|suite)\.(?:skip|only)\b|\bx(?:it|describe|test)\s*\(|\bt\.Skip(?:f|Now)?\s*\("

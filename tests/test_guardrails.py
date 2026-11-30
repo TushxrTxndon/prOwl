@@ -469,7 +469,6 @@ def test_purge_unsafe_symlinks_removes_escaping_dangling_and_secret_links(tmp_pa
 
 
 def test_copy_ignore_excludes_secrets_but_keeps_examples(tmp_path):
-    from prowl import tools
 
     repo = tmp_path / "repo"
     (repo / ".aws").mkdir(parents=True)

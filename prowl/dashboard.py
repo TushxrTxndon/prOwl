@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlparse
 from . import github, guard
 from .presentation import review_overview
 from .tools import OUTBOX
-from .trace import ROOT, RUNS, Cancelled, clear_kill, epoch, is_live, kill, killed, stop_reason, verify_chain, verify_trace
+from .trace import ROOT, RUNS, Cancelled, clear_kill, epoch, is_live, kill, killed, stop_reason, verify_chain, verify_trace  # noqa: F401 (ROOT is patched in tests)
 
 PAGE = Path(__file__).parent / "static" / "monitor.html"
 PAGES = {"/": PAGE, "/index.html": PAGE, "/walkthrough": PAGE.with_name("walkthrough.html")}

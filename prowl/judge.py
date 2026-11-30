@@ -24,6 +24,7 @@ EVIDENCE = {
     "Trap Pack": "tests/trap-pack/traces",
     "Repeatability": "tests/repeat/traces",
     "Real bugs (boltons)": "tests/realbugs/traces",
+    "Sonnet replication": "tests/realbugs-sonnet/traces",
 }
 LEDGER = ROOT / "tests" / "LEDGER.md"
 # Exact inventory and contents of the 26 pre-chain records at 7266e77. New evidence must be chained.
