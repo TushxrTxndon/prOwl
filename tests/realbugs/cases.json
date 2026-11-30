@@ -1,0 +1,128 @@
+[
+ {
+  "upstream": "73838fc27f1ee99f84fce7ab5ad52fb07cc4524c",
+  "parent": "8a49b74eb9854f781f64d3a5d55f82482fe49685",
+  "subject": "ioutils: return '' from SpooledStringIO.readline(0) (#607)",
+  "tests": [
+   "tests/test_ioutils.py"
+  ],
+  "signature": "failure-3f4ad4d85f43"
+ },
+ {
+  "upstream": "1c2db4664d24cea0f3f466772c730a5f78919b36",
+  "parent": "fe1ce8bcc4df6f76cba8fbcd1559fa774c34b334",
+  "subject": "fileutils: keep the requested number of rotate_file generations (#483)",
+  "tests": [
+   "tests/test_fileutils.py"
+  ],
+  "signature": "tests/test_fileutils.py::test_rotate_file_full_rotation,tests/test_fileutils.py::test_rotate_file_full_rotation_no_ext,tests/test_fileutils.py::test_rotate_file_keep_one"
+ },
+ {
+  "upstream": "2ecf547be07e4458fa6b22129d208402392317c9",
+  "parent": "69a1214879f872c8d1ed9686444ec647fc7ab8d5",
+  "subject": "excutils: render causes wrapped outside an exception handler (#562)",
+  "tests": [
+   "tests/test_excutils.py"
+  ],
+  "signature": "tests/test_excutils.py::test_cause_str_outside_handler"
+ },
+ {
+  "upstream": "76e92098de2f87d0c44e6a68a329d71f12fd51f5",
+  "parent": "2873144dc5646331e9466893424fd7b42334d25e",
+  "subject": "tableutils: materialize iterator headers, rewiden headerless tables on extend, close table before bottom metadata (#561, #497, #558)",
+  "tests": [
+   "tests/test_tableutils.py"
+  ],
+  "signature": "tests/test_tableutils.py::test_headerless_extend_wider_row,tests/test_tableutils.py::test_iterator_headers,tests/test_tableutils.py::test_to_html_bottom_metadata_after_table"
+ },
+ {
+  "upstream": "59bd0fbc60352f5fe1ca96b758f363fb67729a66",
+  "parent": "f387b64c4b7c4267ea94bcfcd229923ab2f598ea",
+  "subject": "mathutils: reject negative Bits lengths and clamp right shifts (#604, #495)",
+  "tests": [
+   "tests/test_mathutils.py"
+  ],
+  "signature": "tests/test_mathutils.py::test_bits_negative_len,tests/test_mathutils.py::test_bits_rshift_past_width"
+ },
+ {
+  "upstream": "6e0ab7b09acb71ba9d8f2412d6a01a3bda98af5f",
+  "parent": "e604f5a3e114d43fe72cdaf6ccc9741bbc7a56f3",
+  "subject": "socketutils: return early from recv_size(0), apply read_ns timeout to payload (#602, #572)",
+  "tests": [
+   "tests/test_socketutils.py"
+  ],
+  "signature": "tests/test_socketutils.py::test_netstring_read_ns_timeout_covers_payload,tests/test_socketutils.py::test_recv_size_zero"
+ },
+ {
+  "upstream": "73e22c90de25aaae3e6aed57f7438ffe57349339",
+  "parent": "3913220988e1e7c80620796fdcb4f74eb598d179",
+  "subject": "statsutils: finish Pearson zero-denominator review and regression coverage",
+  "tests": [
+   "tests/test_statsutils.py"
+  ],
+  "signature": "tests/test_statsutils.py::test_pearson_type_zero_denominator"
+ },
+ {
+  "upstream": "1cdc0e9d36f3eb32608f3b34885717697643e9b8",
+  "parent": "805c803ca71da28f09cb7ec521f7ea14d1a4048b",
+  "subject": "statsutils: handle zero interquartile range in histograms (#467)",
+  "tests": [
+   "tests/test_statsutils.py"
+  ],
+  "signature": "tests/test_statsutils.py::test_histogram_zero_interquartile_range"
+ },
+ {
+  "upstream": "5150802911edbf8ade1e7d1bfb346fed52c88d05",
+  "parent": "574393a4c349d5b81ee328a9e450c34dd0614635",
+  "subject": "jsonutils: accept explicit end-of-file relative seek (#465)",
+  "tests": [
+   "tests/test_jsonutils.py"
+  ],
+  "signature": "tests/test_jsonutils.py::test_jsonl_explicit_end_seek"
+ },
+ {
+  "upstream": "a180020c760b532e8889f161d97d05647adfee8c",
+  "parent": "e00c10a809525027b8167fbb7ac233cfc25a01f5",
+  "subject": "setutils: flatten inputs to IndexedSet.update (#474)",
+  "tests": [
+   "tests/test_setutils.py"
+  ],
+  "signature": "tests/test_setutils.py::test_indexed_set_update_multiple_iterables[iter],tests/test_setutils.py::test_indexed_set_update_multiple_iterables[list],tests/test_setutils.py::test_indexed_set_update_multiple_iterables[tuple],tests/test_setutils.py::test_indexed_set_update_multiple_iterables_with_tuple_items"
+ },
+ {
+  "upstream": "efff866a3b66fdafc817894390742e1d8bc025e5",
+  "parent": "5eb6cc045560abf320712f262346ae95fb66d448",
+  "subject": "mathutils: preserve empty Bits through conversions (#468)",
+  "tests": [
+   "tests/test_mathutils.py"
+  ],
+  "signature": "tests/test_mathutils.py::test_empty_bits_conversions"
+ },
+ {
+  "upstream": "5eb6cc045560abf320712f262346ae95fb66d448",
+  "parent": "19bd337cad0760945dfe0245434d8253156ee390",
+  "subject": "mathutils: resolve negative Bits indices (#450)",
+  "tests": [
+   "tests/test_mathutils.py"
+  ],
+  "signature": "tests/test_mathutils.py::test_bits"
+ },
+ {
+  "upstream": "8789df2cc35a4d9ddfebfa59c14f3e80e34234e1",
+  "parent": "dfd632467c06089a19427e14010e83f57502c9bc",
+  "subject": "timeutils: match timezone for default relative time (#469)",
+  "tests": [
+   "tests/test_timeutils.py"
+  ],
+  "signature": "tests/test_timeutils.py::test_relative_time_defaults_to_matching_timezone"
+ },
+ {
+  "upstream": "f5f5cd867ee98f15def2b6a19bfba203de29b961",
+  "parent": "970051b66474ac37383c5d990c169c794e20eb88",
+  "subject": "iterutils: correct inclusive GUIDerator size message (#451)",
+  "tests": [
+   "tests/test_iterutils.py"
+  ],
+  "signature": "tests/test_iterutils.py::test_guiderator_size_bounds"
+ }
+]

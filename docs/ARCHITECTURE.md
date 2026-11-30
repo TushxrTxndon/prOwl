@@ -50,7 +50,9 @@ flowchart LR
 
 | Check | Module | Runs in CI |
 | --- | --- | --- |
-| 239 unit and end-to-end test cases with a scripted model | `tests/` | Yes, Linux and Windows |
+| 242 unit and end-to-end test cases with a scripted model | `tests/` | Yes, Linux and Windows |
+| Real bugs: ten historical fixes from an external library | `realbugs.py` | Recorded; chains checked by `judge` |
+| Crash recovery: SIGKILL the watcher at five points, restart | `crashtest.py` | Run locally with Docker |
 | Repeatability: one broken commit, five fresh live runs | `repeat.py` | Recorded; chains checked by `judge` |
 | Stop sweep: Stop after every event of a full run | `stopsweep.py` | Run locally with Docker |
 | 10 eval scenarios, 7 of them judgment calls, replayed from live recordings | `evals.py`, `scenarios.py` | Yes, through `judge` |

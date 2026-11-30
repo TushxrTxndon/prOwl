@@ -183,6 +183,10 @@ def main() -> None:
     proof.add_argument("--port", type=int, default=0, help="monitor port (default: an available local port)")
     proof.add_argument("--evidence-dir", type=Path, help="copy the verified receipt and trace into this directory")
     sub.add_parser("stopsweep", help="press Stop after every event of a full run and check nothing leaks ($0, needs Docker)")
+    rb = sub.add_parser("realbugs", help="repair real historical bugs from an external project (calls a live model)")
+    rb.add_argument("--cases", type=int, default=10)
+    rb.add_argument("--only", help="re-run one case by its upstream commit prefix and merge it into the results")
+    sub.add_parser("crashtest", help="SIGKILL the watcher at the worst moments, restart it, count GitHub writes ($0, needs Docker)")
     rep = sub.add_parser("repeat", help="repeatability benchmark: one broken commit, N fresh live runs (calls a live model)")
     rep.add_argument("--trials", type=int, default=5)
     judge = sub.add_parser("judge", help="run the keyless replay, strict audit and Git commit stop drill in isolation")
@@ -279,6 +283,12 @@ def main() -> None:
     elif a.cmd == "stopsweep":
         from .stopsweep import run as sweep_run
         raise SystemExit(sweep_run())
+    elif a.cmd == "crashtest":
+        from .crashtest import run as crash_run
+        raise SystemExit(crash_run())
+    elif a.cmd == "realbugs":
+        from .realbugs import run as realbugs_run
+        raise SystemExit(realbugs_run(a.cases, a.only))
     elif a.cmd == "repeat":
         from .repeat import run as repeat_run
         raise SystemExit(repeat_run(a.trials))

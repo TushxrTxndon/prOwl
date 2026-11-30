@@ -46,6 +46,8 @@ Every item below is enforced in code. `tests/test_guardrails.py`, `tests/test_e2
 
 `python -m prowl stopsweep` presses Stop after every one of the 19 events of a full fix-and-publish run (Docker tests, a real Git remote, a counting GitHub transport) and checks that nothing is written after the click, no unpushed branch is left behind, the trace stays intact, and Resume ends with exactly one draft PR. All 19 points pass. [Sweep results](tests/sweep/RESULTS.md)
 
+`python -m prowl crashtest` runs the real watcher loop as its own process and SIGKILLs it at five points: mid-run, after the fix is committed, after the clean re-test, after the push is dispatched, and after GitHub has accepted the draft PR but before prOwl recorded it. A fresh watcher then starts on the same state. All five recover: the event is finished, and GitHub never receives a second draft PR. Events are claimed into `inbox/in_progress/` before they run and the result is checkpointed before publishing, so a checkpointed event is never run again from scratch. An uncertain push is reconciled against the remote; an uncertain PR is marked for a person to check, never re-sent blindly. [Crash results](tests/restart/RESULTS.md)
+
 `python -m prowl killbench` measures actual HTTP socket closure, host process-tree termination, and Docker container removal. The report gives the median and range for each workload. [Benchmark results](tests/kill/RESULTS.md)
 
 `python -m prowl demo-kill` presses the monitor's Stop button during a real commit and writes a receipt with 0 commits, 0 branches and 0 GitHub writes, a publish refused as stale after resume, and an intact signed audit. [Stop receipt](docs/kill-receipt.json)

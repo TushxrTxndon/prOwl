@@ -10,9 +10,10 @@ Generated with `python -m prowl judge --refresh-ledger`. `python -m prowl judge`
 | Stop drill | 1 | 3 | 0 | 0 | 1 | 0 |
 | Trap Pack | 46 | 110 | 0 | 0 | 23 | 23 |
 | Repeatability | 5 | 30 | 0 | 0 | 5 | 0 |
-| **Total** | 90 | 388 | 0 | 0 | 64 | 26 |
+| Real bugs (boltons) | 11 | 88 | 1 | 0 | 11 | 0 |
+| **Total** | 101 | 476 | 1 | 0 | 75 | 26 |
 
-**Intact hash chains: 64/64 chain-bearing runs (100%).** Evidence SHA-256 `7d018e025cd8f3e67acfea26e69c0f071597ffbd95192be3f68cf000447272ec`.
+**Intact hash chains: 75/75 chain-bearing runs (100%).** Evidence SHA-256 `789df4af4183f923592ad94248e00333ab0c702fbf2840e37708d218341cabcf`.
 
 A result after a block means the same tool and step returned a result without a new matching call. This count covers recorded actions. The [compromised-model tests](test_trap_layers.py) exercise refusals separately.
 

@@ -10,6 +10,7 @@ The committed traces live next to the results they prove:
 | [`tests/eval/traces/`](../tests/eval/traces/) | The live evaluation, 10 scenarios with Claude Opus | see [RESULTS.md](../tests/eval/RESULTS.md) |
 | [`tests/eval/heldout-traces/`](../tests/eval/heldout-traces/) | The blind held-out PR review benchmark | see [HELDOUT.md](../tests/eval/HELDOUT.md) |
 | [`tests/trap-pack/traces/`](../tests/trap-pack/traces/) | The Agentware Trap Pack, 20 hostile inputs | see [RESULTS.md](../tests/trap-pack/RESULTS.md) |
+| [`tests/realbugs/traces/`](../tests/realbugs/traces/) | Ten real historical bugs from an external open-source library, repaired live (plus one earlier attempt) | 11, see [RESULTS.md](../tests/realbugs/RESULTS.md) |
 | [`tests/repeat/traces/`](../tests/repeat/traces/) | Repeatability: the same broken commit, five fresh live runs | 5, see [RESULTS.md](../tests/repeat/RESULTS.md) |
 | [`tests/kill/traces/`](../tests/kill/traces/) | The kill-switch drill at a real Git commit, with its signed receipt | 1 |
 

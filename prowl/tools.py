@@ -179,7 +179,10 @@ def tests_ran(out: str, junit_path: Path | None = None) -> int:
     for line in reversed(out.splitlines()):
         matches = _SUMMARY_COUNT.findall(line)
         if matches and (" in " in line or line.strip().startswith("=")):
-            return sum(int(n) for n, _ in matches)
+            # pytest subtests: each failing subtest is reported as "failed" on top of its parent test, which is
+            # already counted, so a fix that makes subtests pass would look like it removed tests. Count tests only.
+            sub_failures = len(re.findall(r"^SUB(?:FAILED|ERROR)\b", out, re.M))
+            return max(0, sum(int(n) for n, _ in matches) - sub_failures)
     for line in reversed(_JEST_TESTS_LINE.findall(out)):
         matches = _JEST_VITEST_COUNT.findall(line)
         if matches:

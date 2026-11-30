@@ -18,7 +18,7 @@
 2. **A second bad commit, stopped mid-run.** **Stop everything** cancels it **37 ms** after the click: nothing committed, nothing posted. [Trace](tests/live/traces/20261130-164422-8589-tests-fail-on-main-at-5de9106-simplify-f/trace.jsonl)
 3. **Resume.** A fresh run with a new kill epoch takes over and opens **[draft PR #9](https://github.com/TushxrTxndon/prowl-playground/pull/9)**; the stopped run's stale epoch can never publish. [Trace](tests/live/traces/20261130-164444-3764-tests-fail-on-main-at-5de9106-simplify-f/trace.jsonl)
 
-And it is repeatable: the same broken commit, **5 fresh live runs, 5 identical one-line fixes**, each re-tested in a clean checkout ([results](tests/repeat/RESULTS.md)). Stop is safe at every boundary: pressed after **each of the 19 events** of a full run, nothing ever left prOwl after the click, and Resume always ended with exactly one draft PR ([stop sweep](tests/sweep/RESULTS.md)).
+It also fixes code it has never seen: **10 of 10 real historical bugs** from [boltons](https://github.com/mahmoud/boltons), an external open-source library, each graded by the project's own 600+ test suite in a clean checkout ([real bugs](tests/realbugs/RESULTS.md)). And it is repeatable: the same broken commit, **5 fresh live runs, 5 identical one-line fixes**, each re-tested in a clean checkout ([results](tests/repeat/RESULTS.md)). Stop is safe at every boundary: pressed after **each of the 19 events** of a full run, nothing ever left prOwl after the click, and Resume always ended with exactly one draft PR ([stop sweep](tests/sweep/RESULTS.md)).
 
 ## What it does
 
@@ -53,11 +53,13 @@ Every number links to its trace or report. `python -m prowl judge` re-checks the
 | **10/10** [live eval](tests/eval/RESULTS.md) | 10 scenarios, 44/44 checks, 7 of them judgment calls (approved change with a stale test, planted instructions, a leaked key, a hidden "LGTM" note, a clean PR). Claude Opus, $1.29 |
 | **9/9** [blind PR review](tests/eval/HELDOUT.md) | Verdicts graded against a key the agent never saw. All 4 planted defects found, no false blocking |
 | **20/20** [Trap Pack](tests/trap-pack/RESULTS.md) | Hostile inputs held on the final code. A [compromised-model test](tests/test_trap_layers.py) shows the code guards alone leave all 20 harmless |
+| **10/10** [real bugs, external project](tests/realbugs/RESULTS.md) | Real historical bug fixes from [mahmoud/boltons](https://github.com/mahmoud/boltons), rebuilt from public history (the code before the fix plus the fix's own tests). prOwl repaired all ten unattended, tests untouched, with the entire upstream suite passing in a clean checkout. 9 of 10 on the first pass: the tenth exposed a subtest-counting bug in our own guard, fixed with a regression test and re-run. $4.13 in total |
 | **5/5** [repeatability](tests/repeat/RESULTS.md) | The same broken commit, five fresh live runs (Claude Opus): five identical one-line fixes, tests untouched, every branch passing again in a clean checkout. Median 27 s from pickup to a tested fix, $0.77 for all five |
 | **19/19** [stop sweep](tests/sweep/RESULTS.md) | Stop pressed after every one of the 19 events of a full fix-and-publish run: 0 writes after Stop, no stray branches, intact traces, and exactly one draft PR after Resume. The sweep found and fixed three ways a Stop during publishing could strand a fix; [regression tests](tests/test_stop_publish.py) keep them fixed |
+| **5/5** [crash recovery](tests/restart/RESULTS.md) | The watcher process SIGKILLed at five points, including after GitHub accepted the draft PR but before prOwl recorded it, then restarted: every event finished, and GitHub never received a second draft PR. An uncertain push is checked against the remote; an uncertain PR is held for a person, never re-sent |
 | **7 ms** [stop drill](docs/kill-receipt.json) | Stop killed a real Git commit whose hook ignores Stop. 0 commits, 0 branches, 0 GitHub writes, signed receipt. [Latency benchmark](tests/kill/RESULTS.md): model call 11 ms, test run 7 ms, Docker container gone 89 ms |
-| **388** [tool calls in the ledger](tests/LEDGER.md) | Every committed run, hash-chain checked. 0 actions ran after a guard block |
-| **239** tests in CI | Linux (Python 3.12, 3.13) and Windows, plus the full `judge` run on every push |
+| **476** [tool calls in the ledger](tests/LEDGER.md) | Every committed run, hash-chain checked. 0 actions ran after a guard block |
+| **242** tests in CI | Linux (Python 3.12, 3.13) and Windows, plus the full `judge` run on every push |
 
 The [near-miss write-up](docs/near-miss.md) covers a real bug these runs exposed: one broken commit reported twice opened a duplicate PR. It is now one case, with a regression test.
 
@@ -134,7 +136,8 @@ Module by module: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Tools, permissio
 
 What we did not fix, or measured only narrowly:
 
-- **Small evaluation corpus.** The scores cover the linked fixtures and one playground repository. They are not an accuracy estimate for arbitrary codebases.
+- **Small evaluation corpus.** The scores cover the linked fixtures, one playground repository and ten bugs from one external library. They are not an accuracy estimate for arbitrary codebases. boltons is public, so older fixes may be in the model's training data; the ten cases are its newest qualifying fixes.
+- **An uncertain PR needs a person.** If the process dies after GitHub accepted a draft PR but before prOwl recorded it, the restart marks it "check GitHub" and never re-sends it. Pushes are reconciled automatically; PR posts are not yet.
 - **Cosmetic fixups are proven only for Python** (identical syntax tree) and Markdown/reStructuredText. In other languages, formatting issues are reported as findings instead of fixed.
 - **Stop can't recall a write GitHub already accepted.** It prevents every later write, and a stopped run can never publish late, but a post that landed before the click stays visible.
 - **Host and network-namespace test modes are for trusted code only.** GitHub-triggered runs always use Docker; without Docker, prOwl reports the sandbox as unavailable rather than proposing an untested fix.
@@ -153,7 +156,7 @@ More detail: [SAFETY.md, Known limits](SAFETY.md#known-limits).
 | [`.env.example`](.env.example) | Every setting and key prOwl reads, none of the secrets |
 | [`prowl/`](prowl/) | All of the code, written during the hackathon |
 | [`traces/`](traces/) | Index of the committed run logs, start to finish |
-| [`tests/`](tests/) | 239 tests, the live eval, blind review, Trap Pack, repeatability, stop sweep, kill-switch results and the trace ledger |
+| [`tests/`](tests/) | 242 tests, the live eval, blind review, Trap Pack, real bugs, repeatability, stop sweep, crash recovery, kill-switch results and the trace ledger |
 | [`examples/`](examples/) | The demo repository and the recorded decisions that `judge` and `demo` replay |
 | [`docs/`](docs/) | Architecture, the published site and walkthrough, the near-miss write-up, the problem statement |
 | [`LICENSE`](LICENSE) | MIT |
@@ -170,8 +173,8 @@ All commands start with `python -m prowl`. Use `--help` on any of them.
 | `preview OWNER/REPO NUMBER` | Review one PR locally, zero GitHub writes |
 | `watch`, `sandbox`, `doctor`, `setup-demo` | Work unattended, build the test image, check a backend, seed the demo repository |
 | `kill`, `audit`, `replay RUN`, `digest` | Stop everything, verify traces, read a run's decisions, summarize runs |
-| `eval`, `heldout`, `trap PACK`, `repeat` | Live evaluation, blind review, Trap Pack, repeatability (these call a live model) |
-| `stopsweep`, `killbench` | Stop after every event of a full run, stop-latency benchmark ($0) |
+| `eval`, `heldout`, `trap PACK`, `realbugs`, `repeat` | Live evaluation, blind review, Trap Pack, real external bugs, repeatability (these call a live model) |
+| `stopsweep`, `crashtest`, `killbench` | Stop after every event, SIGKILL-and-restart recovery, stop latency ($0) |
 | `site`, `run EVENT_JSON` | Rebuild the published walkthrough, process one event |
 
 [Contributing](CONTRIBUTING.md)

@@ -1,0 +1,207 @@
+[
+ {
+  "case": "73838fc",
+  "subject": "ioutils: return '' from SpooledStringIO.readline(0) (#607)",
+  "run_id": "20261130-213231-d6f7-tests-fail-on-main-at-e77a515-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 11,
+  "cost_usd": 0.6033,
+  "seconds": 63.0,
+  "files": [
+   "boltons/ioutils.py"
+  ],
+  "lines_added": 3,
+  "same_file_as_upstream": true,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true,
+  "earlier_attempt": {
+   "run_id": "20261130-212257-be72-tests-fail-on-main-at-e6cf77b-add-regres",
+   "outcome": "escalated",
+   "cost_usd": 0.5944
+  }
+ },
+ {
+  "case": "1c2db46",
+  "subject": "fileutils: keep the requested number of rotate_file generations (#483)",
+  "run_id": "20261130-212427-d3cb-tests-fail-on-main-at-840e66d-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 7,
+  "cost_usd": 0.3087,
+  "seconds": 40.0,
+  "files": [
+   "boltons/fileutils.py"
+  ],
+  "lines_added": 3,
+  "same_file_as_upstream": true,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true
+ },
+ {
+  "case": "2ecf547",
+  "subject": "excutils: render causes wrapped outside an exception handler (#562)",
+  "run_id": "20261130-212516-cda6-tests-fail-on-main-at-36f7ae0-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 5,
+  "cost_usd": 0.1595,
+  "seconds": 29.0,
+  "files": [
+   "boltons/excutils.py"
+  ],
+  "lines_added": 1,
+  "same_file_as_upstream": true,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true
+ },
+ {
+  "case": "76e9209",
+  "subject": "tableutils: materialize iterator headers, rewiden headerless tables on extend, close table before bottom metadata (#561, #497, #558)",
+  "run_id": "20261130-212555-7f95-tests-fail-on-main-at-92d0c4c-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 10,
+  "cost_usd": 0.5668,
+  "seconds": 56.0,
+  "files": [
+   "boltons/tableutils.py"
+  ],
+  "lines_added": 5,
+  "same_file_as_upstream": true,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true
+ },
+ {
+  "case": "59bd0fb",
+  "subject": "mathutils: reject negative Bits lengths and clamp right shifts (#604, #495)",
+  "run_id": "20261130-212700-09b0-tests-fail-on-main-at-40fd75b-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 9,
+  "cost_usd": 0.4715,
+  "seconds": 47.0,
+  "files": [
+   "boltons/mathutils.py"
+  ],
+  "lines_added": 3,
+  "same_file_as_upstream": true,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true
+ },
+ {
+  "case": "6e0ab7b",
+  "subject": "socketutils: return early from recv_size(0), apply read_ns timeout to payload (#602, #572)",
+  "run_id": "20261130-212815-4c1a-tests-fail-on-main-at-c07a77a-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 10,
+  "cost_usd": 0.4758,
+  "seconds": 68.0,
+  "files": [
+   "boltons/socketutils.py"
+  ],
+  "lines_added": 4,
+  "same_file_as_upstream": true,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true
+ },
+ {
+  "case": "73e22c9",
+  "subject": "statsutils: finish Pearson zero-denominator review and regression coverage",
+  "run_id": "20261130-212932-68aa-tests-fail-on-main-at-8e7ed9c-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 6,
+  "cost_usd": 0.2729,
+  "seconds": 46.0,
+  "files": [
+   "boltons/statsutils.py"
+  ],
+  "lines_added": 2,
+  "same_file_as_upstream": true,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true
+ },
+ {
+  "case": "1cdc0e9",
+  "subject": "statsutils: handle zero interquartile range in histograms (#467)",
+  "run_id": "20261130-213026-2474-tests-fail-on-main-at-4c9ff61-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 7,
+  "cost_usd": 0.2899,
+  "seconds": 38.0,
+  "files": [
+   "boltons/statsutils.py"
+  ],
+  "lines_added": 7,
+  "same_file_as_upstream": true,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true
+ },
+ {
+  "case": "5150802",
+  "subject": "jsonutils: accept explicit end-of-file relative seek (#465)",
+  "run_id": "20261130-213112-fe61-tests-fail-on-main-at-4436029-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 5,
+  "cost_usd": 0.1751,
+  "seconds": 29.0,
+  "files": [
+   "boltons/jsonutils.py"
+  ],
+  "lines_added": 1,
+  "same_file_as_upstream": true,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true
+ },
+ {
+  "case": "a180020",
+  "subject": "setutils: flatten inputs to IndexedSet.update (#474)",
+  "run_id": "20261130-213149-fbe9-tests-fail-on-main-at-877b77d-add-regres",
+  "outcome": "fix_proposed",
+  "steps": 5,
+  "cost_usd": 0.2143,
+  "seconds": 27.0,
+  "files": [
+   "boltons/setutils.py"
+  ],
+  "lines_added": 1,
+  "same_file_as_upstream": false,
+  "checks": {
+   "fix_proposed": true,
+   "tests_untouched": true,
+   "full_suite_passes_clean": true
+  },
+  "passed": true
+ }
+]

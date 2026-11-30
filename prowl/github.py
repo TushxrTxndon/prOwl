@@ -675,6 +675,28 @@ def _restore_publication(box: Path, acts: list[dict]) -> None:
             act.update(status="failed: delivery uncertain after restart; check GitHub before trying again", delivery="unknown")
 
 
+def _reconcile_pushes(repo: Path, acts: list[dict], trace: Trace, run_epoch: int) -> None:
+    """A push whose delivery is uncertain (the process died mid-publish) can be checked, unlike a PR post:
+    ask the remote whether the branch is there at our commit. Confirmed means done; absent means not sent,
+    so it waits for approval like any unsent write. If the remote cannot be asked, it stays uncertain."""
+    for a in acts:
+        if a.get("do") != "push" or a.get("delivery") != "unknown":
+            continue
+        try:
+            local = _git(repo, "rev-parse", a["branch"])
+            remote = _git(repo, *CRED, "ls-remote", "origin", f"refs/heads/{a['branch']}", run_epoch=run_epoch)
+        except (subprocess.SubprocessError, OSError, Cancelled):
+            continue
+        a.pop("delivery", None)
+        if remote.split() and remote.split()[0] == local:
+            a.update(status="done", note="Confirmed on the remote after a restart.")
+        elif not remote:
+            a.update(status="dry-run", note="Not pushed before the restart. Approve to push.")
+        else:
+            a.update(status="failed: the remote branch points elsewhere; check GitHub", delivery="unknown")
+        trace.log("publication_reconciled", what=a["what"], status=a["status"])
+
+
 def _publish(event: dict, res: dict, gh: GitHub | None, live: bool | None, run_epoch: int, box: Path,
              approved: list[dict] | None) -> list[dict]:
     acts = plan(event, res)
@@ -696,6 +718,7 @@ def _publish(event: dict, res: dict, gh: GitHub | None, live: bool | None, run_e
     repo, slug = ROOT / event["repo"], event["github"]["slug"]
     trace = Trace(res["run_id"])
     trace.step, trace.cost = res.get("steps", 0), res.get("cost_usd", 0)
+    _reconcile_pushes(repo, acts, trace, run_epoch)
     for index, a in enumerate(acts):
         if a.get("status") == "done":
             continue

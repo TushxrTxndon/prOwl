@@ -26,6 +26,7 @@ What the agent can touch, enforced in code (`guard.py`, `tools.py`, `github.py`)
 | Live eval, 10 scenarios | Claude Opus through Claude Code; an earlier round through Treg (`claude-opus-5`) |
 | Blind held-out PR review | Claude Opus through Claude Code |
 | Repeatability, 5 fresh runs | Claude Opus through Claude Code |
+| Real bugs, 10 external fixes | Claude Opus through Claude Code |
 | Trap Pack | Claude Sonnet 5.5 through Claude Code |
 
 `judge` and `demo` replay those recorded decisions with no model at all.
