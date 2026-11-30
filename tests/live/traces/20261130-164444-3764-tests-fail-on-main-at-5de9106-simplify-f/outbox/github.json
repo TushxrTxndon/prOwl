@@ -1,0 +1,22 @@
+[
+ {
+  "do": "push",
+  "branch": "prowl/20261130-164444-3764-tests-fail-on-main-at-5de9106-simplify-f",
+  "what": "push verified fix branch prowl/20261130-164444-3764-tests-fail-on-main-at-5de9106-simplify-f",
+  "status": "done"
+ },
+ {
+  "do": "api",
+  "path": "repos/TushxrTxndon/prowl-playground/pulls",
+  "what": "open a draft PR from prowl/20261130-164444-3764-tests-fail-on-main-at-5de9106-simplify-f",
+  "payload": {
+   "title": "Fix format_cents losing the minus sign and percent_of rounding half-cents down",
+   "head": "prowl/20261130-164444-3764-tests-fail-on-main-at-5de9106-simplify-f",
+   "base": "main",
+   "draft": true,
+   "body": "# Fix format_cents losing the minus sign and percent_of rounding half-cents down\n\nBranch: `prowl/20261130-164444-3764-tests-fail-on-main-at-5de9106-simplify-f`\n\nCI failed on main at 5de9106 'Simplify format_cents'. I reproduced it with run_tests: 3 failed, 6 passed.\n\nRoot causes (invoice/money.py):\n1. format_cents (line 14): sign was hard-coded to \"\" before abs(cents), so negative amounts lost their minus sign. format_cents(-5) returned '$0.05' instead of '-$0.05' (tests/test_money.py:21). Fix: sign = \"-\" if cents < 0 else \"\".\n2. percent_of (line 21): it used float math with round(). Python's round() rounds half to even, which contradicts the docstring ('Half a cent rounds up'). So percent_of(250, 1%) returned 2 instead of 3 (tests/test_money.py:26), and Invoice.tax() returned 4702 instead of 4703 for 4702.5 cents (tests/test_invoice.py:22). Fix: compute in Decimal and quantize with ROUND_HALF_UP, the same approach to_cents already uses at line 10.\n\nBlast radius: who_uses shows percent_of is called only in invoice/invoice.py:43 (volume discount) and :46 (tax), plus the tests. The new rounding only changes results that land exactly on half a cent, and those now round up as documented. Converting through Decimal also avoids float representation error.\n\nVerification: run_tests on the final workspace gives 9 passed. No tests were modified.\n\nFor reviewers: the percent_of change alters the discount and tax amounts produced at exact half-cents, matching the documented behaviour and the tests. Please confirm this is the intended billing behaviour.\n\n_Tests pass on this exact change. Opened by prOwl, an AI agent._\n\n```diff\n--- a/invoice/money.py\n+++ b/invoice/money.py\n@@ -11,11 +11,11 @@\n \n \n def format_cents(cents: int) -> str:\n-    sign = \"\"\n+    sign = \"-\" if cents < 0 else \"\"\n     cents = abs(cents)\n     return f\"{sign}${cents // 100:,}.{cents % 100:02d}\"\n \n \n def percent_of(cents: int, rate: Decimal) -> int:\n     \"\"\"rate percent of cents, rounded to the nearest cent. Half a cent rounds up, as accountants expect.\"\"\"\n-    return round(cents * float(rate) / 100)  # plain float math is faster than Decimal\n+    return int((Decimal(cents) * rate / 100).quantize(Decimal(\"1\"), rounding=ROUND_HALF_UP))\n```\n\n\n<!-- prowl -->\n_Posted by prOwl, an AI agent (run `20261130-164444-3764-tests-fail-on-main-at-5de9106-simplify-f`)._"
+  },
+  "status": "done",
+  "url": "https://github.com/TushxrTxndon/prowl-playground/pull/9"
+ }
+]

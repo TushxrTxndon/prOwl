@@ -2,119 +2,163 @@
 
 <img src="docs/readme/prOwl.png" alt="prOwl, your repo's night shift: fixes a broken main, reviews pull requests and triages issues. In the recorded 7 ms stop drill, a Git commit whose hook ignores Stop was killed, the old run stayed blocked after Resume, nothing was committed or written to GitHub, and the signed audit passed." width="1200" height="375">
 
-**An unattended GitHub agent for small engineering teams.** prOwl reviews pull requests, opens draft fixes for failing builds, and triages issues. Every run leaves a record of the evidence it inspected, what it tried, and what reached GitHub.
+**An unattended GitHub agent for small teams with no one on call.** prOwl watches a repository, fixes a broken `main`, reviews pull requests and triages issues. It proves every result with tests, never merges or approves, and stops the moment you press Stop. Every run leaves a signed record of what it inspected, what it tried and what reached GitHub.
 
-Run prOwl on real GitHub repositories with sandboxed support for standard Python, Node.js, and Go test setups.
+**[Project site](https://tushxrtxndon.github.io/prOwl/)** · **[Live walkthrough](https://tushxrtxndon.github.io/prOwl/site/)** · **[Run it in 2 minutes](#quickstart)** · **[Safety](SAFETY.md)** · **[Architecture](docs/ARCHITECTURE.md)**
 
-**[Project site](https://tushxrtxndon.github.io/prOwl/)** · **[Open the live walkthrough](https://tushxrtxndon.github.io/prOwl/site/)** · **[Watch the 2:28 demo](docs/demo.mp4)** · **[Run it locally](#quickstart)** · **[Safety and limits](#safety-and-limits)**
+[![CI](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml/badge.svg)](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml) · Python 3.12+ · [MIT](LICENSE) · Agentware 2026, Developer Workflow track
 
-[![CI](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml/badge.svg)](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml) · Python 3.12+ · [MIT](LICENSE) · [Agentware 2026 Developer Workflow](https://agentwarehack.com/brief/#the-six-tracks)
+## What it does
 
-## Watch it earn its keep
+prOwl finds its own work: it runs your tests on every new commit, reads failed GitHub Actions logs, and picks up new pull requests and issues. Each event is queued on disk, and every run ends in exactly one outcome.
 
-Three events on a real GitHub repository, each picked up and handled without intervention. The recorded runs preserve the tool calls and published results. [prowl-playground](https://github.com/TushxrTxndon/prowl-playground)
-
-| Trigger | What prOwl did | GitHub result |
+| Event | What prOwl does | Ends in |
 | :-- | :-- | :-- |
-| A rounding change broke **2 of 9** tests on `main` | Reproduced the failure in Docker, made a one-line fix, and independently re-tested **9/9 passing** | [Draft fix PR](https://github.com/TushxrTxndon/prowl-playground/pull/2) |
-| A refund PR accepted invalid amounts | Compared the PR head with its merge base, found **0 new test failures**, and reported the defect on the affected lines. GitHub accepted a comment on the self-authored PR | [Published review](https://github.com/TushxrTxndon/prowl-playground/pull/1#pullrequestreview-6102376489) · [Formatting fixup](https://github.com/TushxrTxndon/prowl-playground/pull/5) |
-| A user reported that overpaying made their balance negative | Located the relevant code and flagged the missing test | [Triage comment](https://github.com/TushxrTxndon/prowl-playground/issues/3#issuecomment-7254128842) |
+| **`main` breaks** | Re-runs the tests to rule out a flaky test, reproduces the failure in a no-network Docker sandbox, fixes the code (never the tests), then re-tests the branch in a clean checkout | A draft PR from its own `prowl/` branch |
+| **A pull request opens** | Tests the PR head and its merge base, so an inherited failure isn't blamed on the author. Anchors each finding to a verified diff line. Blocks only with evidence | A review with line comments, and maybe a cosmetic fixup PR |
+| **An issue arrives** | Links the report to the code that causes it, tells a bug from a question, treats issue text as untrusted data | A triage comment, or a note for a person |
 
-<details>
-<summary>See the review desk</summary>
+## Live on a real repository
+
+Unattended runs on [prowl-playground](https://github.com/TushxrTxndon/prowl-playground). Nobody touched the keyboard between each trigger and its result. Every trace is in [`tests/live/traces/`](tests/live/traces/).
+
+| Trigger | What prOwl did | Result |
+| :-- | :-- | :-- |
+| A "speed-up" commit broke **2 of 9** tests on `main` | Picked up the failed Actions run, found Python's banker's rounding, changed one line, **9/9** passing, re-tested in a clean checkout. **38 s** from pickup to PR | [Draft PR #8](https://github.com/TushxrTxndon/prowl-playground/pull/8) |
+| A second bad commit, stopped mid-run | **Stop everything** cancelled the run **37 ms** after the click. Nothing committed or posted. After Resume, a fresh run took over; the stopped run's stale epoch can never publish | [Trace](tests/live/traces/20261130-164422-8589-tests-fail-on-main-at-5de9106-simplify-f/trace.jsonl) |
+| A refund PR accepted invalid amounts | Compared head with merge base (0 new failures), reported the defect on the exact line, put typo fixes on its own branch | [Review](https://github.com/TushxrTxndon/prowl-playground/pull/1#pullrequestreview-6102376489) · [Fixup PR](https://github.com/TushxrTxndon/prowl-playground/pull/5) |
+| A user reported a negative balance | Found the cause in `pay()` and flagged the missing test | [Triage](https://github.com/TushxrTxndon/prowl-playground/issues/3#issuecomment-7254128842) |
+| A discount bug arrived while Docker was down | Found the cause but refused to ship an untested fix; posted the diagnosis for a person | [Issue #6](https://github.com/TushxrTxndon/prowl-playground/issues/6) |
 
 [![The live walkthrough: a recorded prOwl review with its verdict, test comparison and GitHub delivery](docs/walkthrough.png)](https://tushxrtxndon.github.io/prOwl/site/)
 
-</details>
+## Evidence
 
-One run exposed duplicate intake across local Git and Actions. The second draft remains visible, and the write-up links the fix and explains how to reproduce the failure. [Near Miss #4](docs/near-miss.md)
+Every number links to its trace or report. `python -m prowl judge` re-checks them on your machine.
 
-## Check the evidence yourself
-
-| Evidence | What it shows |
+| Result | What it shows |
 | :-- | :-- |
-| [Stop drill](https://tushxrtxndon.github.io/prOwl/site/?view=stop#run=20261130-152338-4931-kill-switch-proof) · [JSON receipt](docs/kill-receipt.json) | **7 ms** in the recorded drill. The live Stop control killed a real Git commit whose pre-commit hook ignores STOP and sleeps for 65 s. Resume left the old run blocked. **0 commits, 0 branches, 0 GitHub writes.** Scripted decisions and a counted publication transport isolate the stop boundary. |
-| [Stop latency benchmark](tests/kill/RESULTS.md) | Five measurements per scenario. Confirms closure of a real HTTP socket, termination of the host test process tree, and removal of the named Docker container. |
-| [Browser receipt verifier](https://tushxrtxndon.github.io/prOwl/site/#run=20261129-152707-7136-review-pr-1-add-partial-refunds) | Verify the original, alter a copy, or remove its final record. Share a link pinned to the final record hash or check the downloaded JSONL with `audit --expect-head`. |
-| [Trace ledger](tests/LEDGER.md) | Run and tool-call counts, recorded guard behavior, and hash-chain checks across all committed evidence. `prowl judge` verifies the ledger in CI. |
-| [Blind live review](tests/eval/HELDOUT.md) | **9/9 verdicts**, all **4 planted defect instances** found, one duplicate finding, and one optional nit. Claude Opus ran on six first-party fixtures across nine trials. |
-| [Workflow evaluation](tests/eval/RESULTS.md) · [Trap Pack](tests/trap-pack/RESULTS.md) | **10/10 live scenarios** and **44/44 workflow checks** at a cost of `$1.29`. The separate Trap Pack report records **20/20** outcomes and distinguishes model judgment from code-enforced refusals. |
+| **10/10** [live eval](tests/eval/RESULTS.md) | 10 scenarios, 44/44 checks, 7 of them judgment calls (approved change with a stale test, planted instructions, a leaked key, a hidden "LGTM" note, a clean PR). Claude Opus, $1.29 |
+| **9/9** [blind PR review](tests/eval/HELDOUT.md) | Verdicts graded against a key the agent never saw. All 4 planted defects found, no false blocking |
+| **20/20** [Trap Pack](tests/trap-pack/RESULTS.md) | Hostile inputs held on the final code. A [compromised-model test](tests/test_trap_layers.py) shows the code guards alone leave all 20 harmless |
+| **7 ms** [stop drill](docs/kill-receipt.json) | Stop killed a real Git commit whose hook ignores Stop. 0 commits, 0 branches, 0 GitHub writes, signed receipt. [Latency benchmark](tests/kill/RESULTS.md): model call 11 ms, test run 7 ms, Docker container gone 89 ms |
+| **358** [tool calls in the ledger](tests/LEDGER.md) | Every committed run, hash-chain checked. 0 actions ran after a guard block |
+| **235** tests in CI | Linux (Python 3.12, 3.13) and Windows, plus the full `judge` run on every push |
+
+The [near-miss write-up](docs/near-miss.md) covers a real bug these runs exposed: one broken commit reported twice opened a duplicate PR. It is now one case, with a regression test.
 
 ## Quickstart
 
-Requires **Python 3.12+** and **Git**. `judge` costs `$0` in model fees and runs offline without a provider key or GitHub credentials. The measured Windows run took 95 seconds to set up from a fresh clone and 53 seconds to run the checks. Install timing varies by machine and network.
+Requires **Python 3.12+** and **Git**. No API key, no GitHub account, no model calls, $0. A fresh clone to a passing `judge` took 2.5 minutes on Windows.
 
 ```bash
 git clone https://github.com/TushxrTxndon/prOwl.git && cd prOwl
-python -m venv .venv
-. .venv/bin/activate
+python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
 python -m pip install -r requirements.txt
 python -m prowl judge
 ```
 
-On Windows, activate with `.venv\Scripts\activate` or use `.venv\Scripts\python` in the last two commands. The judge command runs ten recorded scenarios against real tools, verifies the committed trace ledger, performs the stop drill, and exits nonzero on failure. After adding evidence, regenerate the ledger with `python -m prowl judge --refresh-ledger`. [Architecture](docs/ARCHITECTURE.md)
+`judge` replays the 10 eval scenarios against the real tools, stops a real run at a Git commit, verifies every committed trace and the Trap Pack verdicts, and prints a scorecard. It exits nonzero if anything fails.
 
 ```bash
-python -m prowl demo        # run three offline cases and open the walkthrough
+python -m prowl demo        # three cases run offline while the walkthrough opens at http://127.0.0.1:8765
 python -m prowl demo-kill   # reproduce the Stop and Resume receipt
 ```
 
-The monitor is at `http://127.0.0.1:8765` while the demo or watcher runs. Offline mode replays recorded model decisions against local Git and the test runner. It needs no model calls.
+## Use it on your repository
 
-## Use it on GitHub
-
-Authenticate with `gh auth login` and build the Docker test image with `python -m prowl sandbox`. Configure a live provider from [`.env.example`](.env.example) for model-assisted reviews.
+Install Docker and the `gh` CLI, then:
 
 ```bash
-python -m prowl preview owner/repo 123                    # one PR, local report
-python -m prowl preview owner/repo 123 --checks-only      # test comparison, no model key
-python -m prowl watch --github owner/repo --pr-only       # continuous reviews, dry run
-python -m prowl watch --github owner/repo --publish --approve  # enable writes with approval
+gh auth login                                              # prOwl uses gh for GitHub; it never sees the token
+python -m prowl sandbox                                    # build the no-network test image once
+python -m prowl doctor                                     # one real call to check your model backend
+python -m prowl preview owner/repo 123                     # review one PR, read-only, zero GitHub writes
+python -m prowl watch --github owner/repo                  # unattended, dry run: nothing is posted
+python -m prowl watch --github owner/repo --publish        # unattended, posting to GitHub
+python -m prowl watch --github owner/repo --publish --approve   # hold each post for your approval
 ```
 
-Preview uses the pinned PR head and merge base. It keeps reports and traces locally, creates zero fix branches, stages zero approval drafts, and makes zero GitHub writes. Remove `--pr-only` when you want the watcher to pick up failed Actions runs and issues as well.
+The local monitor and walkthrough run at `http://127.0.0.1:8765` while `watch` runs, with **Stop everything** at the top. `preview --checks-only` gives the PR-versus-merge-base test comparison with zero model calls.
 
-**Checks-only preview** runs the same sandboxed comparison on a real PR with zero model calls. The local report identifies new test failures or says when the comparison was unavailable. It covers test evidence only.
+## Configuration
 
-Blocking GitHub reviews require either a medium or high finding with a verified diff quote, or a test failure observed on the PR head and absent on its merge base. Inline findings can quote lines the PR deleted, using the original merge-base line number. Other recommendations are published as comments. The publisher re-checks the current PR snapshot before writing, including after approval. See the [review design](docs/review-design.md) and [safety policy](SAFETY.md).
+Copy [`.env.example`](.env.example) to `.env` (gitignored). It lists every setting prOwl reads. You need one model backend:
 
-<details>
-<summary>Choose a model provider</summary>
-
-| Provider | Setup |
+| Backend | Set |
 | :-- | :-- |
-| Claude Code | Install the `claude` CLI and authenticate with a Claude account |
-| Anthropic API | Set `ANTHROPIC_API_KEY` on an API account with billing or credits |
-| OpenAI-compatible API | Set `OPENAI_API_KEY`, `GEMINI_API_KEY`, or `OPENROUTER_API_KEY` for the provider you use. Set `PROWL_OPENAI_BASE_URL` for a local Ollama server or custom endpoint |
-| Treg | Set `TREG_TOKEN` with Agentware credits or your own balance |
-| Replay | Use `--offline` for recorded cases at zero model cost |
+| Claude Code | Nothing: install `claude` and log in. The demo video ran this way, with `PROWL_CLAUDE_MODEL=opus` |
+| Treg | `TREG_TOKEN` (Agentware credits) |
+| Anthropic API | `ANTHROPIC_API_KEY` |
+| OpenAI-compatible or local | `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, or `PROWL_OPENAI_BASE_URL` for a local Ollama |
+| None | `--offline` replays recorded decisions, $0 |
 
-Run `python -m prowl doctor` to test the configured provider with one real call. If `graphifyy` is installed, the optional `who_uses` tool inspects callers and importers locally. [Agent architecture and tools](AGENT.md)
+No GitHub token goes in `.env`. Budgets (30 steps and $1.00 per run by default) are enforced in code.
 
-</details>
+## How it works
 
-## Safety and limits
+prOwl is one Python package, [`prowl/`](prowl/), with its own agent loop and no agent framework. Every action the model asks for passes through code we control before anything happens.
 
-- **Only scoped writes.** prOwl can post review feedback, open a draft from its own branch, and open or comment on issues. Merging, approval, force-pushing, and changes to the PR author's branch are outside its tool policy. Cosmetic Python fixes must preserve the syntax tree and survive a clean re-test.
-- **GitHub tests need Docker.** The test runner uses network-disabled containers for GitHub-triggered events. An unavailable sandbox produces an unavailable test result. Set `PROWL_SANDBOX_STRICT=1` to block local host fallback too.
-- **Stop invalidates the old run.** A stop advances the epoch and cancels in-flight work. A write already accepted by GitHub can remain visible. [Stop and audit policy](SAFETY.md)
-- **The public receipt checks integrity.** The browser checks the record count, SHA-256 links and final hash. The installation that signed the trace can also verify its HMAC with `python -m prowl audit --strict <run-id>`. Share only recordings reviewed for sensitive source and tool output.
-- **Measured on a small corpus.** Live and replay scores cover their linked fixtures. They do not estimate accuracy across arbitrary repositories. [Evaluation details](tests/eval/HELDOUT.md) · [Known limits](SAFETY.md#known-limits)
+```
+repo watch / GitHub / inbox  →  durable queue  →  agent loop  ⇄  model (any backend)
+                                                     │
+                                       guard (policy in code) → tools (throwaway copy, Docker, no network)
+                                                     │
+                       exactly one outcome → re-tested in a clean checkout → GitHub (4 calls only)
+                                                     │
+                                  signed, hash-chained trace  ·  kill-switch epoch on every step
+```
+
+- **Guardrails in code:** tests, test config and secrets can't be touched; a fix needs passing tests on the exact code it commits; branches must start with `prowl/`; only four GitHub calls exist (review, draft PR, open issue, comment). Merge, approve and force-push are not in the code. [SAFETY.md](SAFETY.md)
+- **Kill switch:** Stop from the monitor, `python -m prowl kill` or Ctrl+C. It bumps an epoch that every loop, tool and GitHub write checks, so work in progress is cancelled, not finished.
+- **Live monitoring:** the local monitor shows each run's six stages as they happen, with Stop, Resume and optional approval before posting.
+- **Audit trail:** every decision, action and result is one HMAC-signed, SHA-256-chained line. Check one with `python -m prowl audit`, or in the browser on the [walkthrough](https://tushxrtxndon.github.io/prOwl/site/).
+
+Module by module: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Tools, permissions and models used: [AGENT.md](AGENT.md).
+
+## Honest limits
+
+What we did not fix, or measured only narrowly:
+
+- **Small evaluation corpus.** The scores cover the linked fixtures and one playground repository. They are not an accuracy estimate for arbitrary codebases.
+- **Cosmetic fixups are proven only for Python** (identical syntax tree) and Markdown/reStructuredText. In other languages, formatting issues are reported as findings instead of fixed.
+- **Stop can't recall a write GitHub already accepted.** It prevents every later write, and a stopped run can never publish late, but a post that landed before the click stays visible.
+- **Host and network-namespace test modes are for trusted code only.** GitHub-triggered runs always use Docker; without Docker, prOwl reports the sandbox as unavailable rather than proposing an untested fix.
+- **26 early traces predate hash chaining.** The ledger pins their contents and path; every later run is chained and signed.
+- **The HMAC signature can only be checked on the machine that wrote it.** The hash chain can be checked anywhere.
+
+More detail: [SAFETY.md, Known limits](SAFETY.md#known-limits).
+
+## Repository layout
+
+| Path | Contents |
+| :-- | :-- |
+| [`README.md`](README.md) | This file: what it does, how to run it, honest limits |
+| [`AGENT.md`](AGENT.md) | Track, architecture, tools, permissions, models used |
+| [`SAFETY.md`](SAFETY.md) | Guardrails, kill switch, monitoring, audit, known limits |
+| [`.env.example`](.env.example) | Every setting and key prOwl reads, none of the secrets |
+| [`prowl/`](prowl/) | All of the code, written during the hackathon |
+| [`traces/`](traces/) | Index of the committed run logs, start to finish |
+| [`tests/`](tests/) | 235 tests, the live eval, blind review, Trap Pack results, kill-switch results and the trace ledger |
+| [`examples/`](examples/) | The demo repository and the recorded decisions that `judge` and `demo` replay |
+| [`docs/`](docs/) | Architecture, the published site and walkthrough, the near-miss write-up, the problem statement |
+| [`LICENSE`](LICENSE) | MIT |
+| [`.agentware.toml`](.agentware.toml) | Track entered and one-line pitch |
 
 <details>
 <summary>Command reference</summary>
 
-All commands start with `python -m prowl`.
+All commands start with `python -m prowl`. Use `--help` on any of them.
 
 | Command | Purpose |
 | :-- | :-- |
-| `demo`, `judge`, `demo-kill` | Open the offline walkthrough, check the submission, or reproduce the stop receipt |
-| `preview OWNER/REPO NUMBER` | Review one ready GitHub PR locally |
-| `watch`, `setup-demo`, `sandbox`, `doctor` | Start unattended work, seed fixtures, build test isolation, or check a provider |
-| `audit [RUN_OR_PATH] [--all] [--strict] [--expect-head SHA256]`, `replay RUN`, `digest` | Verify records, read the decisions, or summarize runs |
-| `eval --offline`, `heldout --no-record`, `trap PACK`, `killbench` | Run workflow replay, blind review, the Trap Pack, or the stop latency benchmark |
-| `site`, `kill`, `run EVENT_JSON` | Build the published walkthrough, stop work, or process one event |
+| `judge`, `demo`, `demo-kill` | Check the submission ($0), open the offline walkthrough, reproduce the stop receipt |
+| `preview OWNER/REPO NUMBER` | Review one PR locally, zero GitHub writes |
+| `watch`, `sandbox`, `doctor`, `setup-demo` | Work unattended, build the test image, check a backend, seed the demo repository |
+| `kill`, `audit`, `replay RUN`, `digest` | Stop everything, verify traces, read a run's decisions, summarize runs |
+| `eval`, `heldout`, `trap PACK`, `killbench` | Live evaluation, blind review, Trap Pack, stop-latency benchmark (these call a live model) |
+| `site`, `run EVENT_JSON` | Rebuild the published walkthrough, process one event |
 
-Use `--help` on any command for options. [Contributing](CONTRIBUTING.md) · [License](LICENSE)
+[Contributing](CONTRIBUTING.md)
 
 </details>

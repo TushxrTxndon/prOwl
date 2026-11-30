@@ -1,5 +1,34 @@
 # AGENT.md
 
+**Track:** Developer Workflow (Agentware 2026). **What it is:** an unattended GitHub agent that fixes a broken `main`, reviews pull requests and triages issues. Each run ends in exactly one outcome: a draft fix PR, a review or triage, or a note for a person.
+
+**Architecture:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) traces one event from discovery to the GitHub write, module by module. **Guardrails, kill switch, monitoring and audit:** [SAFETY.md](SAFETY.md).
+
+## Permissions
+
+What the agent can touch, enforced in code (`guard.py`, `tools.py`, `github.py`), not in the prompt:
+
+| Resource | Allowed | Not allowed |
+| --- | --- | --- |
+| Your checkout | Nothing. Every run works in a throwaway copy at the event's exact commit | Any write to the real repository |
+| Files in the copy | Read, search, edit source files | Tests, test config, CI workflows, `.git/`, `.env*` and credential files |
+| Code execution | The repository's test suite, through prOwl's runners, in Docker with no network and read-only code | Any shell or network tool (none exists) |
+| Git | Commits to its own `prowl/<run>` branches, after the tests pass on that exact code | `main`, the PR author's branch, force-push |
+| GitHub (4 calls) | Review a PR (never approve), open a draft PR, open an issue, comment on an issue | Merge, approve, close, edit settings |
+| Secrets | None. GitHub auth stays inside the `gh` CLI; test code runs without your environment | Reading or sending anything that looks like a credential |
+| Spend | 30 steps and $1.00 per run, a per-call price ceiling, 120 s per test run | Unbounded loops (a repeated action with no progress is refused) |
+
+## Models used
+
+| Evidence | Model, backend |
+| --- | --- |
+| Live GitHub runs and the demo video | Claude Opus through Claude Code (`claude -p`) |
+| Live eval, 10 scenarios | Claude Opus through Claude Code; an earlier round through Treg (`claude-opus-5`) |
+| Blind held-out PR review | Claude Opus through Claude Code |
+| Trap Pack | Claude Sonnet 5.5 through Claude Code |
+
+`judge` and `demo` replay those recorded decisions with no model at all.
+
 ## Stack
 - **Python 3.12+, git, pytest.** The only package needed is `anthropic` (for that backend). Our own harness; no agent framework.
 - **Models** (pick by setting a key, see `.env.example`):

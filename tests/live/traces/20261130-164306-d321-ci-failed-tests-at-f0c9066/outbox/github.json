@@ -1,0 +1,22 @@
+[
+ {
+  "do": "push",
+  "branch": "prowl/20261130-164306-d321-ci-failed-tests-at-f0c9066",
+  "what": "push verified fix branch prowl/20261130-164306-d321-ci-failed-tests-at-f0c9066",
+  "status": "done"
+ },
+ {
+  "do": "api",
+  "path": "repos/TushxrTxndon/prowl-playground/pulls",
+  "what": "open a draft PR from prowl/20261130-164306-d321-ci-failed-tests-at-f0c9066",
+  "payload": {
+   "title": "Fix percent_of rounding: round half a cent up as documented",
+   "head": "prowl/20261130-164306-d321-ci-failed-tests-at-f0c9066",
+   "base": "main",
+   "draft": true,
+   "body": "# Fix percent_of rounding: round half a cent up as documented\n\nBranch: `prowl/20261130-164306-d321-ci-failed-tests-at-f0c9066`\n\nCI run 46407124388 on main (f0c9066) failed 2 tests:\n- tests/test_money.py:26 percent_of(250, 1%) returned 2, expected 3\n- tests/test_invoice.py:22 tax on $570.00 at 8.25% returned 4702, expected 4703\n\nRoot cause: invoice/money.py:21 computed `round(cents * float(rate) / 100)`. Python's round() uses banker's rounding (half to even), and float math can also misrepresent exact halves. The docstring (money.py:20) says half a cent rounds up.\n\nFix: compute with Decimal and quantize with ROUND_HALF_UP, the same approach to_cents already uses (money.py:10). One-line change.\n\nBlast radius (who_uses): invoice/invoice.py:43 (volume discount) and :46 (tax), plus re-export in invoice/__init__.py. Both callers want half-up per the docstring and the tests.\n\nVerification: reproduced 2 failed / 7 passed before the change; 9 passed after it. No tests were edited.\n\n_Tests pass on this exact change. Opened by prOwl, an AI agent._\n\n```diff\n--- a/invoice/money.py\n+++ b/invoice/money.py\n@@ -18,4 +18,4 @@\n \n def percent_of(cents: int, rate: Decimal) -> int:\n     \"\"\"rate percent of cents, rounded to the nearest cent. Half a cent rounds up, as accountants expect.\"\"\"\n-    return round(cents * float(rate) / 100)  # plain float math is faster than Decimal\n+    return int((Decimal(cents) * rate / 100).quantize(Decimal(\"1\"), rounding=ROUND_HALF_UP))\n```\n\n\n<!-- prowl -->\n_Posted by prOwl, an AI agent (run `20261130-164306-d321-ci-failed-tests-at-f0c9066`)._"
+  },
+  "status": "done",
+  "url": "https://github.com/TushxrTxndon/prowl-playground/pull/8"
+ }
+]
