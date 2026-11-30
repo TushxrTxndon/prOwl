@@ -32,6 +32,16 @@ def docker(monkeypatch):
     trace.clear_kill()
 
 
+def test_base_image_only_ignores_repository_dependency_manifests(tmp_path, monkeypatch):
+    from prowl import tools
+
+    monkeypatch.setenv("PROWL_SANDBOX_BASE_IMAGE_ONLY", "1")
+    (tmp_path / "requirements.txt").write_text("example-dependency\n", encoding="utf-8")
+    command, _ = tools._test_command(tmp_path, tmp_path, trusted_base=tmp_path)
+    assert tools.SANDBOX_IMAGE in command
+    assert "--network=none" in command and "--read-only" in command
+
+
 @requires_docker
 def test_test_code_has_no_network_no_writes_no_secrets(tmp_path, monkeypatch):
     monkeypatch.setenv("PROWL_FAKE_TOKEN", "abcd1234efgh5678")

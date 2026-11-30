@@ -1,0 +1,112 @@
+name: Read-only PR proof
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/review-proof.yml']
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: Public GitHub repository in owner/repo form
+        default: TushxrTxndon/prowl-playground
+        type: string
+        required: true
+      pull_request:
+        description: Open pull request number (drafts supported)
+        default: '8'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PROWL_SANDBOX: docker
+      PROWL_SANDBOX_STRICT: '1'
+      PROWL_SANDBOX_BASE_IMAGE_ONLY: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: echo "PROWL_HOME=$RUNNER_TEMP/prowl-read-only" >> "$GITHUB_ENV"
+      - run: python -m pip install --require-hashes -r requirements.lock
+      - run: python -m prowl sandbox
+      - name: Compare the real PR and its merge base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_REPOSITORY: ${{ inputs.repository || 'TushxrTxndon/prowl-playground' }}
+          PR_NUMBER: ${{ inputs.pull_request || '8' }}
+        run: |
+          python -c 'import os; from prowl.guard import validate_slug; validate_slug(os.environ["PR_REPOSITORY"])'
+          if [ "$(gh api "repos/$PR_REPOSITORY" --jq .private)" != "false" ]; then
+            echo "This workflow accepts public repositories only."
+            exit 1
+          fi
+          if ! python -m prowl preview "$PR_REPOSITORY" "$PR_NUMBER" --checks-only --include-drafts > "$RUNNER_TEMP/prowl-preview.log" 2>&1; then
+            echo "Unable to make a comparison. Check that the repository is public and the pull request is open."
+            exit 1
+          fi
+      - name: Verify the audit and export the receipt
+        run: |
+          python -m prowl audit --all --strict
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          import shutil
+          from pathlib import Path
+
+          home = Path(os.environ["PROWL_HOME"])
+          (review,) = (home / "outbox").glob("*/review.json")
+          trace = home / "runs" / review.parent.name / "trace.jsonl"
+          records = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+          start = next(record for record in records if record["kind"] == "run_start")
+          event = start["event"]
+          assert start["backend"] == "checks-only" and start["sandbox"] == "docker" and event["preview"]
+          assert not any(record["kind"] in {"github_dispatch", "model"} for record in records)
+          evidence = json.loads(review.read_text(encoding="utf-8"))["evidence"]
+          tests = evidence["tests"]
+          assert tests["base"][1] > 0 and tests["head"][1] > 0
+          assert type(evidence["new_failures"]) is int, "Comparison unavailable in the dependency-free image"
+
+          out = Path(os.environ["RUNNER_TEMP"]) / "pr-proof"
+          out.mkdir()
+          report = out / "review.md"
+          shutil.copyfile(review.with_suffix(".md"), report)
+          slug = event["github"]["slug"]
+          pr_number = event["github"]["pr"]
+          receipt = {
+              "pr": f"https://github.com/{slug}/pull/{pr_number}",
+              "merge_base": event["base"],
+              "head": event["ref"],
+              "tests": tests,
+              "new_failures": evidence["new_failures"],
+              "model_calls": 0,
+              "pr_writes": 0,
+              "report_sha256": hashlib.sha256(report.read_bytes()).hexdigest(),
+          }
+          (out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+              summary.write(
+                  f"## Read-only [PR #{pr_number}]({receipt['pr']}) test comparison\n\n"
+                  f"| Snapshot | Commit | Tests executed | Exit code |\n| --- | --- | ---: | ---: |\n"
+                  f"| Merge base | `{receipt['merge_base']}` | {tests['base'][1]} | {tests['base'][0]} |\n"
+                  f"| PR head | `{receipt['head']}` | {tests['head'][1]} | {tests['head'][0]} |\n\n"
+                  f"**{receipt['new_failures']} new failure IDs.** Zero model calls and zero PR writes.\n\n"
+                  "Audit signatures verified on the runner. The report and its SHA-256 receipt are in the workflow artifact.\n"
+              )
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr-test-proof
+          path: ${{ runner.temp }}/pr-proof/
+          if-no-files-found: error
+          retention-days: 30

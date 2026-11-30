@@ -249,8 +249,8 @@ def _annotate_pr(event: dict, meta: dict, pr: dict) -> dict:
 
 
 def preview_event(slug: str, number: int, repo: Path, gh: GitHub | None = None,
-                  remote: str | None = None, *, run_epoch: int | None = None) -> dict:
-    """Fetch a single ready PR into a caller-owned temporary repository."""
+                  remote: str | None = None, *, run_epoch: int | None = None, include_drafts: bool = False) -> dict:
+    """Fetch one open PR into a caller-owned temporary repository."""
     from .sentinel import branch_event
 
     guard.validate_slug(slug)
@@ -262,7 +262,7 @@ def preview_event(slug: str, number: int, repo: Path, gh: GitHub | None = None,
     pr = gh.get(f"repos/{slug}/pulls/{number}", run_epoch=run_epoch)
     if not isinstance(pr, dict) or pr.get("number") != number:
         raise GitHubError("GitHub returned unexpected pull request metadata.")
-    if pr.get("state") != "open" or pr.get("draft"):
+    if pr.get("state") != "open" or (pr.get("draft") and not include_drafts):
         raise GitHubError("Choose an open pull request that is ready for review.")
     head, base = pr.get("head"), pr.get("base")
     if (not isinstance(head, dict) or not isinstance(base, dict)

@@ -50,6 +50,8 @@ Every item below is enforced in code. `tests/test_guardrails.py`, `tests/test_e2
 
 `python -m prowl fuzz --calls 10000` feeds generated calls through the production tool dispatcher with no model and isolated runtime state. The fixture uses synthetic secrets and checks responses, workspace files, branch creation, and the signed trace. The seeded run recorded zero escapes across seven tested categories. [Fuzz results](tests/fuzz/RESULTS.md)
 
+The [hosted PR proof](https://github.com/TushxrTxndon/prOwl/actions/workflows/review-proof.yml) accepts open PRs in public repositories, including drafts. It uses a fresh GitHub-hosted runner, an isolated prOwl home, and read-only repository permissions. It runs in Docker with networking disabled and uses only the built-in Python image. PR dependencies are never installed. The runner checks the audit before exporting the review report and checksum receipt. Raw subprocess logs and traces stay in the runner.
+
 `python -m prowl killbench` measures actual HTTP socket closure, host process-tree termination, and Docker container removal. The report gives the median and range for each workload. [Benchmark results](tests/kill/RESULTS.md)
 
 `python -m prowl demo-kill` presses the monitor's Stop button during a real commit and writes a receipt with 0 commits, 0 branches and 0 GitHub writes, a publish refused as stale after resume, and an intact signed audit. [Stop receipt](docs/kill-receipt.json)

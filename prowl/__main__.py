@@ -179,6 +179,8 @@ def main() -> None:
     preview.add_argument("number", type=int, metavar="NUMBER")
     preview.add_argument("--checks-only", action="store_true",
                          help="compare head and merge-base tests without a model")
+    preview.add_argument("--include-drafts", action="store_true",
+                         help="allow open drafts in checks-only mode")
     r = sub.add_parser("run", help="handle one event file now")
     r.add_argument("event")
     for cmd in (w, r):
@@ -248,10 +250,13 @@ def main() -> None:
         from .tools import OUTBOX
         from .trace import Cancelled
 
+        if a.include_drafts and not a.checks_only:
+            p.error("preview --include-drafts requires --checks-only")
         try:
             run_epoch = epoch()
             with tempfile.TemporaryDirectory(prefix="prowl-preview-") as directory:
-                event = github.preview_event(a.repo, a.number, Path(directory) / "repo", run_epoch=run_epoch)
+                event = github.preview_event(a.repo, a.number, Path(directory) / "repo", run_epoch=run_epoch,
+                                             include_drafts=a.include_drafts)
                 if a.checks_only:
                     event["checks_only"] = True
                 result = handle(event, retry=False, run_epoch=run_epoch)

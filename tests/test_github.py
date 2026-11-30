@@ -146,6 +146,18 @@ def test_single_pr_preview_rejects_a_head_changed_during_fetch(hub):
         github.preview_event(SLUG, 1, tmp_path / "preview", gh=github.GitHub(fake), remote=str(bare))
 
 
+def test_single_pr_preview_requires_opt_in_for_open_drafts(hub):
+    _, fake, bare, tmp_path = hub
+    endpoint = f"repos/{SLUG}/pulls/1"
+    current = json.loads(fake(["api", endpoint]))
+    fake.data[endpoint] = {**current, "draft": True}
+    with pytest.raises(github.GitHubError, match="ready for review"):
+        github.preview_event(SLUG, 1, tmp_path / "default", gh=github.GitHub(fake), remote=str(bare))
+    event = github.preview_event(SLUG, 1, tmp_path / "draft", gh=github.GitHub(fake), remote=str(bare),
+                                 include_drafts=True)
+    assert event["preview"] and event["ref"] == current["head"]["sha"] and not fake.posts
+
+
 def test_review_is_a_dry_run_unless_publishing_is_on(hub):
     w, fake, bare, tmp_path = hub
     _, found = events_of(w, tmp_path)

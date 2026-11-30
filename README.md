@@ -2,11 +2,13 @@
 
 <img src="docs/readme/prOwl.png" alt="prOwl, your repo's night shift: fixes a broken main, reviews pull requests and triages issues. In the recorded 7 ms stop drill, a Git commit whose hook ignores Stop was killed, the old run stayed blocked after Resume, nothing was committed or written to GitHub, and the signed audit passed." width="1200" height="375">
 
-**An unattended GitHub agent for small teams with no one on call.** prOwl watches a repository, fixes a broken `main`, reviews pull requests and triages issues. It opens a draft repair only after the fix passes a clean-checkout re-test; when it cannot verify, it leaves a diagnosis for a maintainer instead ([example](https://github.com/TushxrTxndon/prowl-playground/issues/6)). It never merges or approves, and it stops the moment you press Stop. Every run leaves a signed record of what it inspected, what it tried and what reached GitHub.
+**When `main` breaks after hours, prOwl gives a small team a tested repair or a diagnosis to wake up to.** It watches GitHub for failed CI, reviews pull requests and triages issues. It opens a draft only after the fix passes in a clean checkout. When it cannot verify the fix, it leaves the evidence for a maintainer. It never merges or approves. [Example diagnosis](https://github.com/TushxrTxndon/prowl-playground/issues/6)
 
 **[▶ Demo video (2:35)](https://youtu.be/evUgXkHCHIk)** · **[Project site](https://tushxrtxndon.github.io/prOwl/)** · **[Live walkthrough](https://tushxrtxndon.github.io/prOwl/site/)** · **[Run it in 2 minutes](#quickstart)** · **[Safety](SAFETY.md)** · **[Architecture](docs/ARCHITECTURE.md)**
 
 **Verify it in three clicks:** [watch the unattended repair](https://youtu.be/evUgXkHCHIk) → [open draft PR #8 and its passing checks](https://github.com/TushxrTxndon/prowl-playground/pull/8) → [open the Stop receipt](https://tushxrtxndon.github.io/prOwl/site/?view=stop#run=20261130-152338-4931-kill-switch-proof) and [draft PR #9](https://github.com/TushxrTxndon/prowl-playground/pull/9), opened only after Resume.
+
+**[Inspect a fresh, read-only PR comparison on GitHub Actions](https://github.com/TushxrTxndon/prOwl/actions/workflows/review-proof.yml).** GitHub's hosted runner reruns the tests at the exact PR head and merge base in network-disabled Docker. Its public summary shows both commit IDs, the tests executed, and any new failure IDs. The artifact contains the report and its SHA-256 receipt. A maintainer with Write access can rerun it on another open public PR with GitHub's built-in read-only token. The hosted proof uses the built-in Python image and requires no model key.
 
 [![CI](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml/badge.svg)](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml) · Python 3.12+ · [MIT](LICENSE) · Agentware 2026, Developer Workflow track
 
@@ -69,7 +71,7 @@ Every number links to its trace or report. `python -m prowl judge` re-checks the
 | **7 ms** [stop drill](docs/kill-receipt.json) | Stop killed a real Git commit whose hook ignores Stop. 0 commits, 0 branches, 0 GitHub writes, signed receipt. [Latency benchmark](tests/kill/RESULTS.md): model call 11 ms, test run 7 ms, Docker container gone 89 ms |
 | **0/10,000** [guard escapes](tests/fuzz/RESULTS.md) | Seeded tool calls on a synthetic fixture exercised seven policy categories. The fixture, outside canary, and workspace stayed unchanged |
 | **554** [tool calls in the ledger](tests/LEDGER.md) | All 105 chain-bearing runs verified. The ledger separately fingerprints 26 older unchained records |
-| **253** tests in CI | Linux (Python 3.12, 3.13) and Windows, with hash-locked dependencies, Ruff, and the full `judge` run |
+| **Automated checks** | Linux (Python 3.12, 3.13) and Windows, with hash-locked dependencies, Ruff, and the full `judge` run |
 
 The [Sonnet replication](tests/realbugs-sonnet/RESULTS.md) recorded 9 verified repairs in 30 scheduled attempts. Two attempts were interrupted by the test harness and 19 ended at the provider's usage limit. All outcomes and traces are kept.
 

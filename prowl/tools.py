@@ -715,6 +715,8 @@ def _test_command(cwd: Path, out_dir: Path, run_epoch: int | None = None,
                   trusted_base: Path | None = None, home_dir: Path | None = None) -> tuple[list[str] | None, str | None]:
     mode = sandbox()
     if mode == "docker":
+        if os.getenv("PROWL_SANDBOX_BASE_IMAGE_ONLY", "").strip() == "1":
+            trusted_base = None
         tag, runner = _ensure_image(trusted_base, run_epoch=run_epoch)
         prefix = os.getenv("PROWL_TEST_CONTAINER_PREFIX", "prowl-test-")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", prefix):
