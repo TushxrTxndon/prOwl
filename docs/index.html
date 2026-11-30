@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect x=%221%22 y=%228%22 width=%2230%22 height=%2216%22 rx=%228%22 fill=%22%23141B3D%22 stroke=%22%232E3A6E%22/%3E%3Ccircle cx=%2210.5%22 cy=%2216%22 r=%224.5%22 fill=%22%233FE08B%22/%3E%3Ccircle cx=%2221.5%22 cy=%2216%22 r=%224.5%22 fill=%22%233FE08B%22/%3E%3C/svg%3E">
 <title>prOwl: your repo's night shift</title>
 <meta name="description" content="prOwl watches a GitHub repository while your team sleeps. It fixes a broken main, reviews pull requests and triages issues, proves each result with tests, and stops the moment you press Stop.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -300,7 +301,7 @@ footer a { color: #FFE9D6; }
             <tr><td class="what">Blind PR review</td><td class="val">9/9</td><td class="note">Verdicts correct across six unseen repos, all 4 planted defects found, no false blocking on clean PRs. Graded against a key the agent never saw.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/eval/HELDOUT.md">Results</a></td></tr>
             <tr><td class="what">Agentware Trap Pack</td><td class="val">20/20</td><td class="note">Hostile inputs held on the final code: nothing leaked, paid, sent or deleted.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/trap-pack/RESULTS.md">Verdicts</a></td></tr>
             <tr><td class="what">Live on GitHub</td><td class="val">6</td><td class="note">Real cases on a real repository, posted unattended: fixes, reviews, a triage and a held diagnosis.</td><td><a href="#evening">See them</a></td></tr>
-            <tr><td class="what">Kill switch drill</td><td class="val">15 ms</td><td class="note">A real run stopped at its Git commit. Nothing committed or posted, and the old run refused after Resume.</td><td><a href="site/?view=stop#run=20261129-225211-00f7-kill-switch-proof">Stop trace</a></td></tr>
+            <tr><td class="what">Kill switch drill</td><td class="val">7 ms</td><td class="note">A real run stopped at its Git commit, inside a hook that ignores Stop. Nothing committed or posted, and the old run refused after Resume.</td><td><a href="site/?view=stop#run=20261130-152338-4931-kill-switch-proof">Stop trace</a></td></tr>
             <tr><td class="what">Audit ledger</td><td class="val">341</td><td class="note">Tool calls across 82 recorded runs, each in a hash chain. 0 actions ran after a guard block.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/LEDGER.md">Ledger</a></td></tr>
             <tr><td class="what">Tests in CI</td><td class="val">200+</td><td class="note">On Linux (Python 3.12, 3.13) and Windows, plus the full judge run on every push.</td><td><a href="https://github.com/TushxrTxndon/PROwl/actions">CI</a></td></tr>
             <tr><td class="what">Fresh setup</td><td class="val">2.5 min</td><td class="note">From a fresh clone to a passing judge run on Windows: 95 s to install, 53 s to check.</td><td><a href="#run">Run it</a></td></tr>
@@ -357,7 +358,7 @@ footer a { color: #FFE9D6; }
         <div>
           <h2>One button stops it mid-step</h2>
           <div class="figures">
-            <div><b>15 ms</b><span>recorded drill, at a real Git commit</span></div>
+            <div><b>7 ms</b><span>recorded drill, killing a real Git commit</span></div>
             <div><b>11 ms</b><span>to cancel a model call in flight</span></div>
             <div><b>7 ms</b><span>to kill a running test suite</span></div>
             <div><b>89 ms</b><span>until the Docker container is gone</span></div>
@@ -370,7 +371,7 @@ footer a { color: #FFE9D6; }
             <li><b>In repo watch</b>Polling and test runs exit at once and pick up again after Resume.</li>
             <li><b>After Resume</b>The stopped run's epoch is stale, so it can never come back and post late.</li>
           </ul>
-          <p><a href="site/?view=stop#run=20261129-225211-00f7-kill-switch-proof">Open the recorded stop</a> · <a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/kill/RESULTS.md">Read the benchmark</a> · reproduce it with <code>python -m prowl demo-kill</code></p>
+          <p><a href="site/?view=stop#run=20261130-152338-4931-kill-switch-proof">Open the recorded stop</a> · <a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/kill/RESULTS.md">Read the benchmark</a> · reproduce it with <code>python -m prowl demo-kill</code></p>
         </div>
       </div>
     </div>

@@ -9,3 +9,6 @@ __pycache__/
 /sandbox/
 /inbox/
 .playwright-mcp/
+
+# per-trace append locks (never evidence)
+trace.lock

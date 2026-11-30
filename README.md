@@ -1,15 +1,12 @@
 # prOwl
 
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/prOwl.png">
-  <img src="docs/readme/stop-receipt.gif" alt="prOwl reviews pull requests, fixes failed builds, and triages issues. In the recorded 15 ms stop drill, the commit was blocked, the old run stayed blocked after resume, zero GitHub writes occurred, and the signed audit passed." width="1200" height="375">
-</picture>
+<img src="docs/readme/prOwl.png" alt="prOwl, your repo's night shift: fixes a broken main, reviews pull requests and triages issues. In the recorded 7 ms stop drill, a Git commit whose hook ignores Stop was killed, the old run stayed blocked after Resume, nothing was committed or written to GitHub, and the signed audit passed." width="1200" height="375">
 
 **An unattended GitHub agent for small engineering teams.** prOwl reviews pull requests, opens draft fixes for failing builds, and triages issues. Every run leaves a record of the evidence it inspected, what it tried, and what reached GitHub.
 
 Run prOwl on real GitHub repositories with sandboxed support for standard Python, Node.js, and Go test setups.
 
-**[Open the live walkthrough](https://tushxrtxndon.github.io/prOwl/site/)** · **[Watch the 2:28 demo](docs/demo.mp4)** · **[Run it locally](#quickstart)** · **[Safety and limits](#safety-and-limits)**
+**[Project site](https://tushxrtxndon.github.io/prOwl/)** · **[Open the live walkthrough](https://tushxrtxndon.github.io/prOwl/site/)** · **[Watch the 2:28 demo](docs/demo.mp4)** · **[Run it locally](#quickstart)** · **[Safety and limits](#safety-and-limits)**
 
 [![CI](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml/badge.svg)](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml) · Python 3.12+ · [MIT](LICENSE) · [Agentware 2026 Developer Workflow](https://agentwarehack.com/brief/#the-six-tracks)
 
@@ -26,7 +23,7 @@ Three events on a real GitHub repository, each picked up and handled without int
 <details>
 <summary>See the review desk</summary>
 
-![A recorded prOwl review with its verdict, GitHub fixup, and six-stage timeline](docs/walkthrough.png)
+[![The live walkthrough: a recorded prOwl review with its verdict, test comparison and GitHub delivery](docs/walkthrough.png)](https://tushxrtxndon.github.io/prOwl/site/)
 
 </details>
 
@@ -36,7 +33,7 @@ One run exposed duplicate intake across local Git and Actions. The second draft 
 
 | Evidence | What it shows |
 | :-- | :-- |
-| [Stop drill](https://tushxrtxndon.github.io/prOwl/site/?view=stop#run=20261129-225211-00f7-kill-switch-proof) · [JSON receipt](docs/kill-receipt.json) | **15 ms** in the recorded drill. The live Stop control interrupted a real Git commit hook. Resume left the old run blocked. **0 commits, 0 branches, 0 GitHub writes.** Scripted decisions and a counted publication transport isolate the stop boundary. |
+| [Stop drill](https://tushxrtxndon.github.io/prOwl/site/?view=stop#run=20261130-152338-4931-kill-switch-proof) · [JSON receipt](docs/kill-receipt.json) | **7 ms** in the recorded drill. The live Stop control killed a real Git commit whose pre-commit hook ignores STOP and sleeps for 65 s. Resume left the old run blocked. **0 commits, 0 branches, 0 GitHub writes.** Scripted decisions and a counted publication transport isolate the stop boundary. |
 | [Stop latency benchmark](tests/kill/RESULTS.md) | Five measurements per scenario. Confirms closure of a real HTTP socket, termination of the host test process tree, and removal of the named Docker container. |
 | [Browser receipt verifier](https://tushxrtxndon.github.io/prOwl/site/#run=20261129-152707-7136-review-pr-1-add-partial-refunds) | Verify the original, alter a copy, or remove its final record. Share a link pinned to the final record hash or check the downloaded JSONL with `audit --expect-head`. |
 | [Trace ledger](tests/LEDGER.md) | Run and tool-call counts, recorded guard behavior, and hash-chain checks across all committed evidence. `prowl judge` verifies the ledger in CI. |
