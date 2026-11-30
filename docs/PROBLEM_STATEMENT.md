@@ -37,7 +37,7 @@ prOwl watches git repos unattended. For every event (failing tests on `main`, a 
 | **Report** (CI diagnosis, PR review, issue triage) | The agent understood the problem but a fix isn't proven or allowed |
 | **Escalation** ("needs a human") | Budget hit, risk too high, or the agent is unsure |
 
-Safety rules are enforced in code, not only in the prompt (see [SAFETY.md](SAFETY.md)). Everything is audited (`runs/<id>/trace.jsonl`), there is a live monitor with a kill switch, and a morning digest.
+Safety rules are enforced in code, not only in the prompt (see [SAFETY.md](../SAFETY.md)). Everything is audited (`runs/<id>/trace.jsonl`), there is a live monitor with a kill switch, and a morning digest.
 
 ## How the track's focus areas map to prOwl
 
@@ -50,4 +50,4 @@ Safety rules are enforced in code, not only in the prompt (see [SAFETY.md](SAFET
 | *Example run: "reads the diff, runs the tests, flags the risky change, leaves line comments and pushes the trivial fixes itself"* | All of it. Trivial fixes go to prOwl's own `prowl/<run>-fixup` branch, and only when they are proven behaviour-identical (same syntax tree, no new test failures). The author's branch is never touched |
 | *Trigger: "a pull request opens"* | `watch --github owner/repo` picks up open PRs and posts results back (dry run unless `--publish`); local branches work the same way |
 
-See the [README](README.md) for how to run each of these, and its "For judges" section for the evidence.
+See the [README](../README.md) for how to run each of these, and its [Evidence](../README.md#evidence) section for the results behind them.
