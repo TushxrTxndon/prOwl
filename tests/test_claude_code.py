@@ -50,7 +50,7 @@ def test_protocol_lists_allowed_values():
     from prowl.models import json_protocol
     from prowl.tools import TOOLS
     assert ("post_report(kind: diagnosis|review|triage, title, body, verdict: request_changes|comment|approve, "
-            "findings: [{path, line, severity: high|medium|low, body, suggestion}])") in json_protocol(TOOLS)
+            "findings: [{path, line, severity: high|medium|low, body, side: LEFT|RIGHT, suggestion}])") in json_protocol(TOOLS)
 
 
 @pytest.mark.parametrize("msg,fatal", [("Not logged in · Please run /login", True),

@@ -31,7 +31,7 @@ KEY_LINE = re.compile(r"FAILED|ERROR|Error|Exception|Traceback|^E\s|assert|exit 
 GIT = ["git", "-c", "user.name=prOwl Agent", "-c", "user.email=prowl@localhost.invalid", "-c", "core.autocrlf=false"]
 FAILED = re.compile(r"^(?:FAILED|ERROR)\s+(?:collecting\s+)?([^\s:]+(?:::[^\s]+)*)", re.M)
 _SUMMARY_COUNT = re.compile(r"\b(\d+)\s+(passed|failed|errors?|xfailed|xpassed)\b")
-HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 VERDICT_TEXT = {"request_changes": "Request changes", "comment": "Comment", "approve": "Approve"}
 
 
@@ -135,30 +135,40 @@ def failed_tests(out: str, junit_path: Path | None = None) -> set[str]:
     return found
 
 
-def commentable_lines(diff: str) -> dict[str, set[int]]:
+def _diff_path(header: str, prefix: str) -> str | None:
+    path = header[4:].removesuffix("\t")
+    if path.startswith('"') and path.endswith('"'):
+        path = codecs.escape_decode(path[1:-1].encode("utf-8"))[0].decode("utf-8", "replace")
+    return None if path == "/dev/null" else path.removeprefix(prefix)
+
+
+def commentable_lines(diff: str, *, removed: dict[tuple[str, int], str | None] | None = None) -> dict[str, set[int]]:
     """For each file in a unified diff, the new-side line numbers a review comment can attach to
-    (the lines inside its hunks, context included: the same rule GitHub applies to PR comments)."""
+    (the lines inside its hunks, context included). Fill requested old-side deletions with exact text."""
     out: dict[str, set[int]] = {}
-    path = None
-    old_left = new_left = 0
-    for line in diff.splitlines():
+    path = old_path = None
+    old_line = old_left = new_left = 0
+    for line in diff.split("\n"):
         if old_left or new_left:
-            old_left -= int(line.startswith((" ", "-")))
+            if removed is not None and old_path and line.startswith("-") and (old_path, old_line) in removed:
+                removed[old_path, old_line] = line[1:]
+            if line.startswith((" ", "-")):
+                old_line += 1
+                old_left -= 1
             new_left -= int(line.startswith((" ", "+")))
             continue
         if line.startswith("diff --git "):
-            path = None
+            path = old_path = None
+        elif line.startswith("--- ") and removed is not None:
+            old_path = _diff_path(line, "a/")
         elif line.startswith("+++ "):
-            p = line[4:].removesuffix("\t")
-            if p.startswith('"') and p.endswith('"'):
-                p = codecs.escape_decode(p[1:-1].encode("utf-8"))[0].decode("utf-8", "replace")
-            path = None if p == "/dev/null" else p.removeprefix("b/")
+            path = _diff_path(line, "b/")
             if path:
                 out.setdefault(path, set())
         elif m := HUNK.match(line):
-            old_left, new_left = int(m.group(1) or "1"), int(m.group(3) or "1")
+            old_line, start = int(m.group(1)), int(m.group(3))
+            old_left, new_left = int(m.group(2) or "1"), int(m.group(4) or "1")
             if path:
-                start = int(m.group(2))
                 out[path].update(range(start, start + new_left))
     return out
 
@@ -1229,7 +1239,8 @@ class Workspace:
         if self._commentable is None and self.review_base and self.ref:
             try:
                 diff = subprocess.run([*GIT, "-C", str(self.repo), "diff", "--no-color", "--no-ext-diff", "--no-textconv",
-                                       "--no-renames", "-U3", "--end-of-options", self.review_base, self.ref],
+                                       "--no-renames", "-U3", "--src-prefix=a/", "--dst-prefix=b/",
+                                       "--end-of-options", self.review_base, self.ref],
                                       capture_output=True, text=True, check=True,
                                       encoding="utf-8", errors="replace").stdout
                 self._commentable = commentable_lines(diff)
@@ -1241,14 +1252,31 @@ class Workspace:
         """Check each finding points at a real line; mark whether it sits on a line this PR changed."""
         if not items:
             return
-        lines_of = self.commentable()
         source = self.base if quote_source else self.ws
         source_root = source.resolve()
-        for i, f in enumerate(items, 1):
-            p = guard.resolve(source, f["path"])
+        paths = [guard.resolve(source, f["path"]) for f in items]
+        for f, p in zip(items, paths):
+            f["path"] = p.relative_to(source_root).as_posix()
+        removed: dict[tuple[str, int], str | None] = {(f["path"], f["line"]): None for f in items if f.get("side") == "LEFT"}
+        if removed:
+            if not quote_source or self.allow_fix or not self.review_base or not self.ref:
+                raise ValueError("removed-line findings require a pull request with both commits")
+            changes = self._pull_request_changes()
+            renames = review.rename_sources(self.repo, self.review_base, self.ref)
+            allowed = sorted({p for p, _ in removed if p in changes and not changes[p].omission and p not in renames})
+            if allowed:
+                commentable_lines(review.patch(self.repo, self.review_base, self.ref, allowed), removed=removed)
+        lines_of = self.commentable() if any(f.get("side") != "LEFT" for f in items) else None
+        for i, (f, p) in enumerate(zip(items, paths), 1):
+            if f.get("side") == "LEFT":
+                line = removed[f["path"], f["line"]]
+                if line is None:
+                    raise ValueError(f"finding {i}: LEFT requires a deleted line in the PR diff")
+                f["anchored"] = True
+                f["source_line"] = review.safe_source_line(line)
+                continue
             if not p.is_file():
                 raise ValueError(f"finding {i}: {f['path']} is not a file in the workspace")
-            f["path"] = p.relative_to(source_root).as_posix()
             lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
             if f["line"] > len(lines):
                 raise ValueError(f"finding {i}: {f['path']} has {len(lines)} lines, not {f['line']}")
@@ -1299,7 +1327,11 @@ class Workspace:
         if items:
             md += "\n## Line comments\n\n"
             for f in items:
-                where = f"`{f['path']}:{f['line']}`" + ("" if f["anchored"] else " (not on a line this change touched)")
+                where = f"`{f['path']}:{f['line']}`"
+                if f.get("side") == "LEFT":
+                    where += " (removed line in the merge base)"
+                elif not f["anchored"]:
+                    where += " (not on a line this change touched)"
                 md += f"- **{f['severity']}** {where}: {f['body']}\n"
                 if "source_line" in f:
                     md += review.source_excerpt(f["source_line"])
@@ -1448,7 +1480,9 @@ TOOLS = [
                               "verdict": {"type": "string", "enum": list(guard.VERDICTS)},
                               "findings": {"type": "array", "maxItems": guard.MAX_FINDINGS, "items": _schema(
                                   {"path": S, "line": I, "severity": {"type": "string", "enum": list(guard.SEVERITIES)},
-                                   "body": S, "suggestion": S}, ["path", "line", "severity", "body"])}},
+                                   "body": S, "side": {"type": "string", "enum": ["LEFT", "RIGHT"],
+                                                       "description": "LEFT for a deleted merge-base line. RIGHT is the default."},
+                                   "suggestion": S}, ["path", "line", "severity", "body"])}},
                              ["kind", "title", "body"])},
     {"name": "who_uses", "description": "Who calls, imports or subclasses a function, class or module, with file:line, "
      "from a local code graph (Graphify: tree-sitter, no model). Use it to judge a change's blast radius: before "

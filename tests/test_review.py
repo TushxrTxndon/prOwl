@@ -149,11 +149,16 @@ def test_anchor_handles_crlf_unnormalized_paths_and_unanchored_source_lines(tmp_
     (repo / "shop").mkdir()
     (repo / "shop" / "untouched.py").write_bytes(b"def helper():\r\n    return 1\r\n")
     (repo / "shop" / "calc.py").write_bytes(b"def add(a, b):\r\n    return a + b\r\n")
+    deleted_path = "shop/ancien contrôle.py"
+    (repo / deleted_path).write_bytes(b"def validate():\r\n    return True\r\n")
+    (repo / "shop" / "moved.py").write_bytes(b"def other_helper():\r\n    return 3\r\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "base")
     base = git(repo, "rev-parse", "HEAD")
     git(repo, "switch", "-qc", "pr")
     (repo / "shop" / "calc.py").write_bytes(b"def add(a, b):\r\n    return a - b\r\n")
+    (repo / deleted_path).unlink()
+    git(repo, "mv", "shop/moved.py", "shop/relocated.py")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "bug")
     head = git(repo, "rev-parse", "HEAD")
@@ -165,10 +170,17 @@ def test_anchor_handles_crlf_unnormalized_paths_and_unanchored_source_lines(tmp_
 
     anchored = {"path": "shop/./calc.py", "line": 2, "severity": "high", "body": "subtracts", "suggestion": "    return a + b"}
     unanchored = {"path": "shop\\untouched.py", "line": 2, "severity": "low", "body": "context note"}
-    msg = ws.post_report("review", "CRLF", "Body", findings=[anchored, unanchored])
-    assert "1 line comment" in msg and "not on lines this change touched" in msg
+    removed = {"path": deleted_path, "line": 2, "side": "LEFT", "body": "Removed helper."}
+    context = {**removed, "path": "shop/calc.py", "line": 1}
+    assert "requires a deleted line" in ws.post_report("review", "CRLF", "Body", findings=[context])
+    moved = {**removed, "path": "shop/moved.py"}
+    assert "requires a deleted line" in ws.post_report("review", "CRLF", "Body", findings=[moved])
+    assert "suggestions require" in ws.post_report("review", "CRLF", "Body", findings=[{**removed, "suggestion": "return False"}])
+    msg = ws.post_report("review", "CRLF", "Body", findings=[anchored, unanchored, removed])
+    assert "2 line comment" in msg and "not on lines this change touched" in msg
     saved = json.loads((ws.outbox / "review.json").read_text(encoding="utf-8"))["findings"]
     assert saved[0]["path"] == "shop/calc.py" and saved[0]["anchored"] is True
     assert saved[0]["source_line"] == "    return a - b"
     assert saved[1]["path"] == "shop/untouched.py" and saved[1]["anchored"] is False
     assert saved[1]["source_line"] == "    return 1"
+    assert saved[2]["side"] == "LEFT" and saved[2]["source_line"] == "    return True" and saved[2]["anchored"] is True

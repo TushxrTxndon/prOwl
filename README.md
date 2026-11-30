@@ -79,7 +79,7 @@ Preview uses the pinned PR head and merge base. It keeps reports and traces loca
 
 **Checks-only preview** runs the same sandboxed comparison on a real PR with zero model calls. The local report identifies new test failures or says when the comparison was unavailable. It covers test evidence only.
 
-Blocking GitHub reviews require either a medium or high finding with a verified diff quote, or a test failure observed on the PR head and absent on its merge base. Other recommendations are published as comments. The publisher re-checks the current PR snapshot before writing, including after approval. See the [review design](docs/review-design.md) and [safety policy](SAFETY.md).
+Blocking GitHub reviews require either a medium or high finding with a verified diff quote, or a test failure observed on the PR head and absent on its merge base. Inline findings can quote lines the PR deleted, using the original merge-base line number. Other recommendations are published as comments. The publisher re-checks the current PR snapshot before writing, including after approval. See the [review design](docs/review-design.md) and [safety policy](SAFETY.md).
 
 <details>
 <summary>Choose a model provider</summary>

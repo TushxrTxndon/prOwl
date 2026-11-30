@@ -537,7 +537,7 @@ def plan(event: dict, res: dict) -> list[dict]:
                      + (", with a draft PR into this branch." if meta.get("same_repo") else ".") + " Nothing was pushed to your branch.")
         elif fixup:
             body += "\n\nA formatting fixup was prepared but failed re-testing in a clean checkout, so it was not pushed."
-        comments = [{"path": f["path"], "line": f["line"], "side": "RIGHT",
+        comments = [{"path": f["path"], "line": f["line"], "side": f.get("side", "RIGHT"),
                      "body": f"**{f['severity']}**: {f['body']}" + (f"\n\n```suggestion\n{f['suggestion']}\n```" if f.get("suggestion") else "")}
                     for f in anchored]
         rev_payload = _fit_payload_body(
@@ -628,7 +628,8 @@ def _post_review_with_fallbacks(gh: GitHub, event: dict, act: dict, err: GitHubE
     notes = []
     if new_payload.get("comments") and any(k in err_l for k in ("line", "thread", "position")):
         extra = "\n\n**Line findings (detached from diff)**\n" + "".join(
-            f"\n- `{c['path']}:{c['line']}`: {c['body']}" for c in new_payload["comments"]
+            f"\n- `{c['path']}:{c['line']}`{' (removed line)' if c.get('side') == 'LEFT' else ''}: {c['body']}"
+            for c in new_payload["comments"]
         )
         new_payload["comments"] = []
         new_payload = _fit_payload_body(new_payload, new_payload.get("body", ""), extra)

@@ -42,7 +42,7 @@ function reviewOverviewHtml(detail) {
     const preview = detailLine ? detailLine.slice(2, 222) : intro.slice(0, 200);
     return `<article class="review-finding">
       <div class="review-location"><span class="severity" data-severity="${esc(f.severity)}">${esc(f.severity)}</span>
-        <code>${esc(f.path)}:${esc(f.line)}</code></div>
+        <code>${esc(f.path)}:${esc(f.line)}</code>${f.side === "LEFT" ? "<span>Removed line</span>" : ""}</div>
       ${md(preview)}
       ${typeof f.source_line === "string" ? `<pre><code>${esc(f.source_line)}</code></pre>` : ""}
       ${text !== preview ? `<details><summary>Read finding</summary><div class="md">${md(f.body)}</div></details>` : ""}

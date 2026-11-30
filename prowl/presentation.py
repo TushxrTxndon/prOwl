@@ -22,7 +22,7 @@ def review_overview(box: Path, records: list[dict]) -> dict | None:
     if not data and not evidence:
         return None
 
-    findings = [{key: row[key] for key in ("path", "line", "severity", "body", "source_line", "anchored") if key in row}
+    findings = [{key: row[key] for key in ("path", "line", "severity", "body", "side", "source_line", "anchored") if key in row}
                 for row in data.get("findings", [])]
     return {"findings": findings, "completed": bool(data), "verdict": data.get("verdict"),
             "head": event.get("ref"), "base": event.get("base"),

@@ -61,7 +61,13 @@ def changes(repo: Path, base: str, head: str) -> list[Change]:
 def patch(repo: Path, base: str, head: str, paths: list[str]) -> str:
     if not paths:
         return ""
-    return _diff(repo, base, head, "-U3", paths=tuple(paths)).decode("utf-8", "replace")
+    return _diff(repo, base, head, "-U3", "--src-prefix=a/", "--dst-prefix=b/", paths=tuple(paths)).decode("utf-8", "replace")
+
+
+def rename_sources(repo: Path, base: str, head: str) -> set[str]:
+    """Old paths of renames, which the review inventory otherwise shows as delete/add pairs."""
+    rows = _diff(repo, base, head, "--name-status", "-z", "--find-renames", "--diff-filter=R").split(b"\0")
+    return {path.decode("utf-8", "replace") for path in rows[1::3]}
 
 
 def redact_credentials(text: str) -> str:

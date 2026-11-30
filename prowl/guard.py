@@ -181,13 +181,19 @@ def check_findings(findings) -> list[dict]:
             raise ValueError(f"finding {i} needs a body")
         if severity not in SEVERITIES:
             raise ValueError(f"finding {i}: severity must be one of {', '.join(SEVERITIES)}")
+        side = f.get("side", "RIGHT")
+        if side not in ("LEFT", "RIGHT"):
+            raise ValueError(f"finding {i}: side must be LEFT or RIGHT")
         suggestion = f.get("suggestion")
         if suggestion is not None and not isinstance(suggestion, str):
             raise ValueError(f"finding {i}: suggestion must be the replacement text for that line")
         if suggestion and SKIP_MARKERS.search(suggestion):
             raise Blocked(f"finding {i}: suggestions may not add skip/xfail markers or forced exits")
+        if suggestion and side == "LEFT":
+            raise ValueError(f"finding {i}: suggestions require a line on the PR head")
         out.append({"path": path.strip().replace("\\", "/").removeprefix("./"), "line": line, "severity": severity,
-                    "body": body.strip()[:1500], **({"suggestion": suggestion} if suggestion else {})})
+                    "body": body.strip()[:1500], **({"side": side} if side == "LEFT" else {}),
+                    **({"suggestion": suggestion} if suggestion else {})})
     return out
 
 

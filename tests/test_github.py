@@ -11,9 +11,9 @@ import pytest
 from prowl import daemon, github, guard, tools, trace
 from prowl.demo import PR_BRANCH, make_demo_repo
 from prowl.models import ScriptedBackend
-from prowl.sentinel import Sentinel
+from prowl.sentinel import Sentinel, git
 
-from test_e2e import FIXUP, TRIAGE, review_script
+from test_e2e import FIXUP, TRIAGE, line_of, review_script
 
 SLUG = "acme/shop"
 
@@ -292,6 +292,37 @@ def test_new_head_test_failure_can_support_change_request_without_line_finding(h
     records = [json.loads(line) for line in audit_log.read_text(encoding="utf-8").splitlines()]
     assert records[0]["backend"] == "checks-only" and all(r["kind"] != "model" for r in records)
     assert trace.verify_chain(audit_log, checked["run_id"], strict=True)["ok"]
+
+
+def test_removed_check_can_support_inline_github_change_request(hub):
+    w, fake, bare, tmp_path = hub
+    src = tmp_path / "src"
+    quote = '        if self.status != "open":'
+    old_line = line_of(src, "main", quote)
+    git(src, "checkout", "-q", PR_BRANCH)
+    path = src / "shop" / "orders.py"
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    assert lines[old_line - 1].strip() == quote.strip()
+    del lines[old_line - 1:old_line + 1]
+    path.write_text("".join(lines), encoding="utf-8", newline="\n")
+    git(src, "commit", "-qam", "Remove paid-order check")
+    git(src, "push", "-q", str(bare), "HEAD:refs/pull/1/head")
+    fake.data[f"repos/{SLUG}/pulls?state=open&per_page=50"][0]["head"]["sha"] = git(src, "rev-parse", "HEAD")
+    _, found = events_of(w, tmp_path)
+    pr = found["pull_request"]
+    body = "An already-paid order can now reach the payment path again."
+    left = {"path": "shop/orders.py", "line": old_line, "side": "LEFT", "severity": "high", "body": body}
+    res = daemon.handle(pr, ScriptedBackend([{"tool": "post_report", "args": {
+        "kind": "review", "title": "Order state regression", "body": body,
+        "verdict": "request_changes", "findings": [left],
+    }}]), retry=False)
+    github.publish(pr, res, gh=github.GitHub(fake), live=True)
+    report = json.loads((daemon.OUTBOX / res["run_id"] / "review.json").read_text(encoding="utf-8"))
+    assert report["evidence"]["new_failures"] == 0
+    assert report["findings"] == [{**left, "anchored": True, "source_line": quote}]
+    payload = fake.posts[-1][1]
+    assert payload["event"] == "REQUEST_CHANGES" and payload["commit_id"] == pr["ref"]
+    assert payload["comments"] == [{"path": left["path"], "line": old_line, "side": "LEFT", "body": f"**high**: {body}"}]
 
 
 def test_verified_ci_fix_becomes_a_draft_pr(hub):
