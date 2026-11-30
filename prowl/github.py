@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from . import guard, review
 from .tools import GIT, OUTBOX, _kill_tree
@@ -676,8 +676,7 @@ def _restore_publication(box: Path, acts: list[dict]) -> None:
 
 
 def _reconcile_pushes(repo: Path, acts: list[dict], trace: Trace, run_epoch: int) -> None:
-    """A push whose delivery is uncertain (the process died mid-publish) can be checked, unlike a PR post:
-    ask the remote whether the branch is there at our commit. Confirmed means done; absent means not sent,
+    """Ask the remote whether an uncertain push put the branch at our commit. Confirmed means done; absent means not sent,
     so it waits for approval like any unsent write. If the remote cannot be asked, it stays uncertain."""
     for a in acts:
         if a.get("do") != "push" or a.get("delivery") != "unknown":
@@ -695,6 +694,52 @@ def _reconcile_pushes(repo: Path, acts: list[dict], trace: Trace, run_epoch: int
         else:
             a.update(status="failed: the remote branch points elsewhere; check GitHub", delivery="unknown")
         trace.log("publication_reconciled", what=a["what"], status=a["status"])
+
+
+def _draft_pr_number(pr: object, slug: str, payload: dict, sha: str) -> int | None:
+    if not isinstance(pr, dict) or type(pr.get("number")) is not int or pr["number"] <= 0:
+        return None
+    head, base, body = pr.get("head"), pr.get("base"), pr.get("body")
+    if not isinstance(head, dict) or not isinstance(base, dict) or not isinstance(body, str):
+        return None
+    source_repo = head.get("repo")
+    if not isinstance(source_repo, dict) or str(source_repo.get("full_name", "")).casefold() != slug.casefold():
+        return None
+    if (head.get("ref") != payload["head"] or head.get("sha") != sha or base.get("ref") != payload["base"]
+            or body.replace("\r\n", "\n") != payload["body"].replace("\r\n", "\n")):
+        return None
+    return pr["number"]
+
+
+def _reconcile_draft_pr(repo: Path, gh: GitHub, slug: str, act: dict, trace: Trace, run_epoch: int) -> None:
+    """Confirm an uncertain draft by its own branch, commit, target and exact posted body."""
+    endpoint = f"repos/{slug}/pulls"
+    if act.get("path") != endpoint or act.get("delivery") != "unknown":
+        return
+    payload = act["payload"]
+    if not all(isinstance(payload.get(key), str) and payload[key] for key in ("head", "base", "body")):
+        return
+    owner = slug.split("/", 1)[0]
+    query = urlencode({"state": "all", "head": f"{owner}:{payload['head']}", "base": payload["base"], "per_page": 100})
+    try:
+        guard.check_github_call(slug, endpoint, payload)
+        assert_live(run_epoch, "confirm prior draft delivery")
+        sha = _git(repo, "rev-parse", "--verify", f"refs/heads/{payload['head']}", run_epoch=run_epoch)
+        if not COMMIT_SHA.fullmatch(sha):
+            return
+        candidates = gh.get(f"{endpoint}?{query}", run_epoch=run_epoch)
+        assert_live(run_epoch, "confirm prior draft delivery")
+    except (guard.Blocked, GitHubError, subprocess.SubprocessError, OSError, Cancelled):
+        return
+    if not isinstance(candidates, list) or len(candidates) >= 100:
+        return
+    matches = [number for pr in candidates if (number := _draft_pr_number(pr, slug, payload, sha)) is not None]
+    if len(matches) != 1:
+        return
+    url = f"https://github.com/{slug}/pull/{matches[0]}"
+    act.pop("delivery")
+    act.update(status="done", url=url, note="Confirmed the existing draft PR on GitHub.")
+    trace.log("publication_reconciled", what=act["what"], status=act["status"], url=url)
 
 
 def _publish(event: dict, res: dict, gh: GitHub | None, live: bool | None, run_epoch: int, box: Path,
@@ -720,6 +765,7 @@ def _publish(event: dict, res: dict, gh: GitHub | None, live: bool | None, run_e
     trace.step, trace.cost = res.get("steps", 0), res.get("cost_usd", 0)
     _reconcile_pushes(repo, acts, trace, run_epoch)
     for index, a in enumerate(acts):
+        _reconcile_draft_pr(repo, gh, slug, a, trace, run_epoch)
         if a.get("status") == "done":
             continue
         if a.get("delivery") == "unknown":

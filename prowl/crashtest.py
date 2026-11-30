@@ -78,7 +78,10 @@ def run() -> int:
         row = {"point": point, "label": label, "crashed": crashed, "prs_before_restart": len([w for w in writes_before if w.get("what", "").endswith("/pulls")]),
                "event_finished": finished, "draft_prs": len(prs), "branches_pushed": len(pushed), "held_for_approval": pending,
                "journal": sorted(set(statuses))}
+        confirmed = any(status.startswith("open a draft PR from: done") for status in statuses)
         row["ok"] = crashed and finished and len(prs) <= 1 and (len(prs) == 1 or pending)
+        if point == "pr_accepted":
+            row["ok"] = row["ok"] and row["prs_before_restart"] == 1 and confirmed
         rows.append(row)
         print(f"crash {point:25s} crashed={crashed} finished={finished} draft PRs={len(prs)} pushed={len(pushed)} "
               f"held={pending} {'OK' if row['ok'] else 'FAIL'}", flush=True)
@@ -108,8 +111,8 @@ def _write_md(rows: list[dict]) -> None:
         f"Measured {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())} on {platform.system()} {platform.release()}.",
         "",
         f"**Result: {ok} of {len(rows)} crash points recovered.** A point passes when the restarted watcher finishes the event and "
-        "GitHub never receives a second draft PR. A publication that was in flight when the process died is never re-sent blindly: "
-        "it is either finished from its journal or held for a person to approve in the monitor.",
+        "the transport never receives a second draft PR. The accepted-draft case also requires a confirmed receipt after restart. "
+        "Only read-only checks run during recovery. An unsent publication can wait for approval in the monitor.",
         "",
         "| Crash point | Killed | Event finished after restart | Draft PRs on GitHub | Held for approval | Publication journal after restart | Pass |",
         "| --- | --- | --- | --- | --- | --- | --- |",
@@ -122,8 +125,8 @@ def _write_md(rows: list[dict]) -> None:
         "",
         "How it works: every inbox event is claimed into `inbox/in_progress/` before it runs, so a crash leaves it recoverable; on start "
         "the watcher moves claimed events back to the queue. Just before publishing, the run's result is checkpointed. After a crash, "
-        "a checkpointed event is never run again from scratch: its publication journal is restored, a write recorded as sending is "
-        "marked delivery-uncertain, and anything unsent waits for approval instead of being sent twice.",
+        "a checkpointed event is never run again from scratch. The watcher restores the journal and checks the remote for positive "
+        "evidence of a push or the exact draft PR. Other uncertain writes remain flagged for inspection.",
         "",
     ]
     (OUT_DIR / "RESULTS.md").write_text("\n".join(lines), encoding="utf-8", newline="\n")
@@ -154,11 +157,20 @@ def _watch() -> None:
 
     def transport(args, payload=None):
         if args[:3] == ["api", "-X", "POST"]:
+            receipt = {"html_url": "https://github.com/demo/sandbox/pull/1", "number": 1}
+            if args[3].endswith("/pulls"):
+                commit = subprocess.check_output(
+                    ["git", "--git-dir", str(trace.HOME / "remote.git"), "rev-parse", payload["head"]], text=True
+                ).strip()
+                receipt.update(body=payload["body"], base={"ref": payload["base"]},
+                               head={"ref": payload["head"], "sha": commit, "repo": {"full_name": "demo/sandbox"}})
             with open(log, "a") as f:
-                f.write(json.dumps({"what": args[3], "pid": os.getpid()}) + "\n")
+                f.write(json.dumps({"what": args[3], "pid": os.getpid(), "receipt": receipt}) + "\n")
             if crash_at == "pr_accepted" and args[3].endswith("/pulls"):
                 die()   # GitHub has the draft PR; prOwl has not recorded it
-            return json.dumps({"html_url": "https://github.invalid/pull/1", "number": 1})
+            return json.dumps(receipt)
+        if args[1].startswith("repos/demo/sandbox/pulls?"):
+            return json.dumps([w["receipt"] for w in _writes(str(trace.HOME)) if w["what"].endswith("/pulls")])
         return json.dumps({"state": "open", "draft": True})
     github.GitHub.__init__.__defaults__ = (transport,)
     agent.make_backend = lambda *a, **k: ScriptedBackend([dict(s) for s in SCRIPT])

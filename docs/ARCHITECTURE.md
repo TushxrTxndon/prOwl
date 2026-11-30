@@ -34,7 +34,7 @@ flowchart LR
 3. **Loop.** `agent.py` gives the model the event and the tools, then runs one action at a time. Each run ends in exactly one outcome. Budgets (steps and dollars), a no-progress rule, and the kill switch are checked in code before every model call and every action.
 4. **Guard.** `guard.py` checks every tool call before it runs. Tests and test configuration can't be edited, secret files can't be read, text that looks like a credential can't leave, a fix needs passing tests on the exact code being committed, branches must start with `prowl/`, and on GitHub only four API calls exist: review a PR (never approve), open a draft PR, open an issue, comment on an issue.
 5. **Tools.** `tools.py` is the agent's only way to act: read, search, edit, run the tests, compare a PR with its merge base, check who depends on a function (a Graphify code graph), and the four outcomes. It works in a throwaway copy at the exact commit. Test code runs in a Docker container with no network and read-only code, or in a Linux network namespace, never with your secrets.
-6. **Verification and delivery.** A proposed fix is re-tested in a clean checkout of its branch before anyone sees it. `github.py` then posts it as a draft PR, a review with line comments, or an issue comment. It writes every GitHub action to a journal before sending it, so a restart never posts twice.
+6. **Verification and delivery.** A proposed fix is re-tested in a clean checkout of its branch before anyone sees it. `github.py` then posts it as a draft PR, a review with line comments, or an issue comment. It journals each action before sending. After restart it checks uncertain branch pushes and draft PRs against the remote and holds unconfirmed actions for inspection.
 7. **Record.** `trace.py` writes one JSONL line per decision, action and result. Each line carries the SHA-256 of the line before it and an HMAC signature, so editing, removing or reordering any line is detected by `python -m prowl audit`. The same module holds the kill switch: Stop bumps an epoch that every loop, tool and GitHub write checks, so work in progress is cancelled, not finished.
 
 ## What a person sees
@@ -50,7 +50,7 @@ flowchart LR
 
 | Check | Module | Runs in CI |
 | --- | --- | --- |
-| 242 unit and end-to-end test cases with a scripted model | `tests/` | Yes, Linux and Windows |
+| Unit and end-to-end tests with a scripted model | `tests/` | Yes, Linux and Windows |
 | Real bugs: ten historical fixes from an external library | `realbugs.py` | Recorded; chains checked by `judge` |
 | Crash recovery: SIGKILL the watcher at five points, restart | `crashtest.py` | Run locally with Docker |
 | Repeatability: one broken commit, five fresh live runs | `repeat.py` | Recorded; chains checked by `judge` |

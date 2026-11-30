@@ -69,7 +69,7 @@
   "branches_pushed": 1,
   "held_for_approval": false,
   "journal": [
-   "open a draft PR from: failed: delivery uncertain after restart; check GitHub before trying again (unknown)",
+   "open a draft PR from: done",
    "push verified fix br: done"
   ],
   "ok": true

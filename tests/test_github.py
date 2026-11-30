@@ -639,6 +639,62 @@ def test_interrupted_write_is_not_resent_on_restart(hub, monkeypatch):
     assert len(fake.posts) == 1
 
 
+@pytest.mark.parametrize("lookup", ["match", "missing", "wrong commit", "edited body", "different fork", "ambiguous", "offline", "stopped"])
+def test_draft_restart_confirms_only_the_exact_existing_pr(hub, lookup):
+    w, fake, _, tmp_path = hub
+    _, found = events_of(w, tmp_path)
+    pr = found["pull_request"]
+    repo = trace.ROOT / pr["repo"]
+    res = daemon.handle(pr, ScriptedBackend(review_script(repo, pr["ref"])), retry=False)
+    actions = github.plan(pr, res)
+    push, draft, _ = actions
+    push["status"] = "done"
+    draft.update(status="sending", delivery="sending")
+    journal = daemon.OUTBOX / res["run_id"] / "github.json"
+    journal.write_text(json.dumps(actions), encoding="utf-8")
+    payload = draft["payload"]
+    candidate = {
+        "number": 42,
+        "head": {"ref": payload["head"], "sha": git(repo, "rev-parse", payload["head"]), "repo": {"full_name": SLUG}},
+        "base": {"ref": payload["base"]},
+        "body": payload["body"],
+    }
+    candidates = [candidate]
+    if lookup == "missing":
+        candidates = []
+    elif lookup == "wrong commit":
+        candidate["head"]["sha"] = "a" * 40
+    elif lookup == "edited body":
+        candidate["body"] += " changed"
+    elif lookup == "different fork":
+        candidate["head"]["repo"]["full_name"] = "someone/shop"
+    elif lookup == "ambiguous":
+        candidates.append({**candidate, "number": 43})
+
+    reads = []
+
+    def transport(args, payload=None):
+        assert payload is None
+        reads.append(args[1])
+        if lookup == "offline":
+            raise github.GitHubError("unavailable", http_status=502)
+        if lookup == "stopped":
+            trace.kill("stop during the recovery read")
+        return json.dumps(candidates)
+
+    recovered = github.publish(pr, res, gh=github.GitHub(transport), live=False)
+    assert len(reads) == 1 and reads[0].startswith(f"repos/{SLUG}/pulls?state=all&head=acme%3Aprowl%2F")
+    assert not fake.posts
+    if lookup == "match":
+        assert recovered[1]["status"] == "done"
+        assert recovered[1]["url"] == f"https://github.com/{SLUG}/pull/42"
+        assert "delivery" not in recovered[1]
+        assert recovered[2]["status"] == "dry-run"
+    else:
+        assert recovered[1]["delivery"] == "unknown"
+        assert "check GitHub" in recovered[1]["status"]
+
+
 def test_discovery_recovers_without_duplicate_events_after_checkpoint_failure(tmp_path, monkeypatch):
     trace.clear_kill()
     repo = tmp_path / "shop"

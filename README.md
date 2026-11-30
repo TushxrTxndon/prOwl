@@ -27,7 +27,7 @@ Stop bumps a kill epoch that every loop, tool and GitHub write checks, so work i
 - **37 ms** in the live GitHub run in the video: from the click to the cancelled run, nothing committed or posted ([trace](tests/live/traces/20261130-164422-8589-tests-fail-on-main-at-5de9106-simplify-f/trace.jsonl)).
 - **7 ms** in the Git-commit drill: Stop killed a real `git commit` whose hook ignores Stop; after Resume the old run was refused with `STALE_EPOCH` ([signed receipt](docs/kill-receipt.json)).
 - **19/19** event boundaries in the scripted sweep: Stop after every event of a full fix-and-publish run, never a write after the click, and exactly one draft PR after Resume ([stop sweep](tests/sweep/RESULTS.md)).
-- **5/5** crash points: the watcher SIGKILLed mid-publish and restarted, never a second draft PR. A write whose delivery is uncertain is held for a person to inspect, never re-sent ([crash recovery](tests/restart/RESULTS.md)).
+- **5/5** crash points, including immediately after the draft PR was accepted. After restart, prOwl recovered the existing PR's receipt through a read-only lookup. Unconfirmed deliveries stay flagged for inspection. [Crash recovery](tests/restart/RESULTS.md)
 
 ## What it does
 
@@ -65,10 +65,10 @@ Every number links to its trace or report. `python -m prowl judge` re-checks the
 | **9/10 → 10/10** [real bugs, external project](tests/realbugs/RESULTS.md) | Real historical bug fixes from [mahmoud/boltons](https://github.com/mahmoud/boltons), rebuilt from public history (the code before the fix plus the fix's own tests). prOwl repaired all ten unattended, tests untouched, with the entire upstream suite passing in a clean checkout. 9 of 10 on the first pass: the tenth exposed a subtest-counting bug in our own guard, fixed with a regression test and re-run. $4.13 in total |
 | **5/5** [repeatability](tests/repeat/RESULTS.md) | The same broken commit, five fresh live runs (Claude Opus): five identical one-line fixes, tests untouched, every branch passing again in a clean checkout. Median 27 s from pickup to a tested fix, $0.77 for all five |
 | **19/19** [stop sweep](tests/sweep/RESULTS.md) | Stop pressed after every one of the 19 events of a full fix-and-publish run: 0 writes after Stop, no stray branches, intact traces, and exactly one draft PR after Resume. The sweep found and fixed three ways a Stop during publishing could strand a fix; [regression tests](tests/test_stop_publish.py) keep them fixed |
-| **5/5** [crash recovery](tests/restart/RESULTS.md) | The watcher process SIGKILLed at five points, including after GitHub accepted the draft PR but before prOwl recorded it, then restarted: every event finished, and GitHub never received a second draft PR. An uncertain push is checked against the remote; an uncertain PR is held for a person, never re-sent |
+| **5/5** [crash recovery](tests/restart/RESULTS.md) | The watcher was SIGKILLed at five points with real Git and Docker and a simulated GitHub API. After restart it recovered the accepted draft PR's receipt, produced zero duplicate drafts, and held the unsent repair for approval |
 | **7 ms** [stop drill](docs/kill-receipt.json) | Stop killed a real Git commit whose hook ignores Stop. 0 commits, 0 branches, 0 GitHub writes, signed receipt. [Latency benchmark](tests/kill/RESULTS.md): model call 11 ms, test run 7 ms, Docker container gone 89 ms |
 | **476** [tool calls in the ledger](tests/LEDGER.md) | Every committed run, hash-chain checked. 0 actions ran after a guard block |
-| **242** tests in CI | Linux (Python 3.12, 3.13) and Windows, plus the full `judge` run on every push |
+| **250** tests in CI | Linux (Python 3.12, 3.13) and Windows, plus the full `judge` run on every push |
 
 The [near-miss write-up](docs/near-miss.md) covers a real bug these runs exposed: one broken commit reported twice opened a duplicate PR. It is now one case, with a regression test.
 
@@ -146,7 +146,7 @@ Module by module: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Tools, permissio
 What we did not fix, or measured only narrowly:
 
 - **Small evaluation corpus.** The scores cover the linked fixtures, one playground repository and ten bugs from one external library. They are not an accuracy estimate for arbitrary codebases. boltons is public, so older fixes may be in the model's training data; the ten cases are its newest qualifying fixes.
-- **An uncertain PR needs a person.** If the process dies after GitHub accepted a draft PR but before prOwl recorded it, the restart marks it "check GitHub" and never re-sends it. Pushes are reconciled automatically; PR posts are not yet.
+- **An unconfirmed delivery needs a person.** On restart, prOwl can recover an accepted draft PR when GitHub reports the exact source repository, branch, commit, target branch, and submitted body. If that evidence is missing or ambiguous, the journal says “check GitHub” and blocks a resend.
 - **Cosmetic fixups are proven only for Python** (identical syntax tree) and Markdown/reStructuredText. In other languages, formatting issues are reported as findings instead of fixed.
 - **Stop can't recall a write GitHub already accepted.** It prevents every later write, and a stopped run can never publish late, but a post that landed before the click stays visible.
 - **Host and network-namespace test modes are for trusted code only.** GitHub-triggered runs always use Docker; without Docker, prOwl reports the sandbox as unavailable rather than proposing an untested fix.
@@ -165,7 +165,7 @@ More detail: [SAFETY.md, Known limits](SAFETY.md#known-limits).
 | [`.env.example`](.env.example) | Every setting and key prOwl reads, none of the secrets |
 | [`prowl/`](prowl/) | All of the code, written during the hackathon |
 | [`traces/`](traces/) | Index of the committed run logs, start to finish |
-| [`tests/`](tests/) | 242 tests, the live eval, blind review, Trap Pack, real bugs, repeatability, stop sweep, crash recovery, kill-switch results and the trace ledger |
+| [`tests/`](tests/) | The live eval, blind review, Trap Pack, real bugs, repeatability, stop sweep, crash recovery, kill-switch results and the trace ledger |
 | [`examples/`](examples/) | The demo repository and the recorded decisions that `judge` and `demo` replay |
 | [`docs/`](docs/) | Architecture, the published site and walkthrough, the near-miss write-up, the problem statement |
 | [`LICENSE`](LICENSE) | MIT |
