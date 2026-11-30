@@ -50,7 +50,7 @@ flowchart LR
 
 | Check | Module | Runs in CI |
 | --- | --- | --- |
-| 185 unit and end-to-end tests with a scripted model | `tests/` | Yes, Linux and Windows |
+| 235 unit and end-to-end test cases with a scripted model | `tests/` | Yes, Linux and Windows |
 | 10 eval scenarios, 7 of them judgment calls, replayed from live recordings | `evals.py`, `scenarios.py` | Yes, through `judge` |
 | Kill switch at a real Git commit, with a signed receipt | `kill_demo.py`, `killbench.py` | Yes, through `judge` |
 | The Agentware Trap Pack, 20 hostile inputs | `trap.py` | Recorded live; verdicts checked by `judge` |

@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+import math
 import os
 import secrets
 import threading
@@ -186,6 +187,13 @@ def clear_kill() -> int:
 
 
 def stop_reason() -> str | None:
+    _, state_path, _ = _kill_paths()
+    try:
+        cur = _read_kill_state(state_path)
+        if cur.get("killed") and cur.get("reason"):
+            return str(cur["reason"])
+    except Cancelled:
+        pass
     try:
         return STOP_FILE.read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
@@ -194,8 +202,15 @@ def stop_reason() -> str | None:
 
 def stop_age_ms() -> int | None:
     """Milliseconds since the kill switch was engaged: logged when a run stops, so the stop time is measured."""
+    _, state_path, _ = _kill_paths()
     try:
-        return round((time.time() - STOP_FILE.stat().st_mtime) * 1000)
+        cur = _read_kill_state(state_path)
+        if cur.get("killed") and type(cur.get("t")) in (int, float) and math.isfinite(cur["t"]):
+            return max(0, round((time.time() - cur["t"]) * 1000))
+    except Cancelled:
+        pass
+    try:
+        return max(0, round((time.time() - STOP_FILE.stat().st_mtime) * 1000))
     except OSError:
         return None
 
@@ -295,9 +310,19 @@ def _trace_key() -> bytes:
         return bytes.fromhex(secret)
 
 
+def _sanitize_json(obj):
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json(v) for v in obj]
+    return obj
+
+
 def _record_sig(rec: dict, key: bytes) -> str:
-    unsigned = {k: v for k, v in rec.items() if k != "sig"}
-    canonical = json.dumps(unsigned, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
+    unsigned = _sanitize_json({k: v for k, v in rec.items() if k != "sig"})
+    canonical = json.dumps(unsigned, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str, allow_nan=False)
     return hmac.new(key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
@@ -337,13 +362,13 @@ class Trace:
         key = _trace_key()
         with _file_lock(self.path.with_suffix(".lock")):  # serializes chain head updates across threads/processes
             last = _rotate_legacy_unsigned(self.path, self.run_id)
-            raw_rec = {"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "run": self.run_id, "step": self.step,
-                       "kind": kind, "cost_usd": round(self.cost, 4), **data,
-                       "prev": _sha(last) if last else genesis(self.run_id)}
-            rec = json.loads(json.dumps(raw_rec, default=str))
+            raw_rec = _sanitize_json({"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "run": self.run_id, "step": self.step,
+                                      "kind": kind, "cost_usd": round(self.cost, 4), **data,
+                                      "prev": _sha(last) if last else genesis(self.run_id)})
+            rec = json.loads(json.dumps(raw_rec, default=str, allow_nan=False))
             rec["sig"] = _record_sig(rec, key)
             with self.path.open("a", encoding="utf-8", newline="\n") as f:  # same bytes on every OS: the chain hashes lines
-                f.write(json.dumps(rec, default=str) + "\n")
+                f.write(json.dumps(rec, default=str, allow_nan=False) + "\n")
         _echo(rec)
 
 

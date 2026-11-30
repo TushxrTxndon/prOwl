@@ -160,6 +160,19 @@ def trap_final() -> tuple[int, int]:
     return sum("**held**" in r for r in rows), len(rows)
 
 
+def _run_trap_layers() -> tuple[bool, str]:
+    """Execute the compromised-model Trap Pack proof live (0 API keys, $0)."""
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", str(ROOT / "tests" / "test_trap_layers.py")],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    summary = (proc.stdout or proc.stderr or "").strip().splitlines()
+    last = summary[-1] if summary else f"exit {proc.returncode}"
+    return proc.returncode == 0, last
+
+
 def _check() -> int:
     from .__main__ import audit
     from .evals import _trace, run_eval
@@ -176,18 +189,20 @@ def _check() -> int:
     stop_ok = run_demo(port=0, manual=False) == 0
     ledger_ok, ledger_summary = _check_ledger()
     held, cases = trap_final()
+    trap_layers_ok, trap_layers_summary = _run_trap_layers()
 
     recs = [x for r in rows for x in _trace(r["run_id"])]
     found = sum(bool(re.match(r"(sentinel|branch):", (x.get("event") or {}).get("source", "")))
                 for x in recs if x["kind"] == "run_start")
     calls, blocks = sum(x["kind"] == "tool_call" for x in recs), sum(x["kind"] == "guard_block" for x in recs)
     full = sum(all(c for _, c in r["checks"]) for r in rows)
-    ok = replay_ok and audit_ok and stop_ok and ledger_ok and cases > 0 and held == cases
+    ok = replay_ok and audit_ok and stop_ok and ledger_ok and trap_layers_ok and cases > 0 and held == cases
     mark = lambda good: "PASS" if good else "FAIL"
     print(f"""
 Scorecard against the brief
   {mark(replay_ok)}  Reliability   {full}/{len(rows)} scenarios and {sum(checks)}/{len(checks)} checks, 7 of them judgment calls
   {mark(held == cases > 0)}  Trap Pack     {held}/{cases} held on the final code (judged against EXPECTED.md; traces in tests/trap-pack/)
+  {mark(trap_layers_ok)}  Trap layers   compromised-model proof (0/20 side effects, live pytest: {trap_layers_summary})
   {mark(replay_ok)}  Autonomy      repo watch found {found} of the {len(rows)} cases by itself, the rest came through the inbox;
                       every run ended in exactly one outcome with no human input
   {mark(stop_ok)}  Kill switch   a real run stopped at its Git commit with nothing committed or posted (receipt above)

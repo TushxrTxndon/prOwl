@@ -48,3 +48,23 @@ def test_ledger_fails_on_stale_output_or_a_result_after_a_block(tmp_path, monkey
     ok, summary = judge._check_ledger()
     assert not ok and "1 tool result(s) after a guard block" in summary
     assert judge.run(refresh_ledger=True) == 1 and judge.LEDGER.read_bytes() == original
+
+
+def test_judge_gate_runs_trap_layers_live(monkeypatch):
+    from prowl import __main__ as cli, evals, kill_demo
+
+    monkeypatch.setattr(evals, "run_eval", lambda **kw: [
+        {"scenario": "ci_failure", "run_id": "r1", "checks": [("ok", True)]}
+    ] * 10)
+    monkeypatch.setattr(evals, "_trace", lambda rid: [])
+    monkeypatch.setattr(cli, "audit", lambda *a, **kw: 0)
+    monkeypatch.setattr(kill_demo, "run_demo", lambda **kw: 0)
+    monkeypatch.setattr(judge, "_check_ledger", lambda: (True, "ok"))
+    monkeypatch.setattr(judge, "trap_final", lambda: (20, 20))
+
+    seen = []
+    monkeypatch.setattr(judge, "_run_trap_layers", lambda: seen.append(True) or (False, "1 failed"))
+    assert judge._check() == 1 and seen == [True]
+
+    monkeypatch.setattr(judge, "_run_trap_layers", lambda: (True, "2 passed"))
+    assert judge._check() == 0

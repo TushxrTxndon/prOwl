@@ -271,3 +271,26 @@ def test_allowed_repos_excludes_unwatched_demo_and_escapes_trace_fields(tmp_path
     assert "esc(x.r.stopped_after_ms)" in js
     assert 'esc(plural(x.r.steps, "step"))' in js
     assert "esc(hhmm(r.started))" in js
+
+
+def test_query_string_routing_server_day_and_frontend_pr_tools(base, tmp_path):
+    import pathlib
+
+    st_w, walk = call(base + "/walkthrough?view=stop")
+    assert st_w == 200 and "prOwl" in walk
+    st_r, root = call(base + "/?tab=activity")
+    assert st_r == 200 and "prOwl" in root
+    assert call(base + "/../etc/passwd?x=1")[0] == 404
+
+    st_s, state_data = call(base + "/api/state")
+    assert st_s == 200 and re.fullmatch(r"\d{8}", str(state_data.get("server_day", "")))
+    if state_data["runs"]:
+        rid = state_data["runs"][0]["id"]
+        st_d, detail = call(base + f"/api/run?id={rid}&extra=1")
+        assert st_d == 200 and detail["summary"]["id"] == rid
+
+    mon_js = pathlib.Path("prowl/static/monitor.js").read_text(encoding="utf-8")
+    for tool_name in ("review_changes", "read_diff", "compare_tests", "who_uses", "S.server_day", "Replay (recorded decisions)"):
+        assert tool_name in mon_js
+    walk_js = pathlib.Path("prowl/static/walkthrough.js").read_text(encoding="utf-8")
+    assert "Replay (recorded decisions)" in walk_js

@@ -9,7 +9,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import parse_qs, urlparse
 
 from . import github, guard
 from .presentation import review_overview
@@ -178,7 +178,8 @@ def state() -> dict:
     return {"killed": killed(), "stop_reason": stop_reason() if killed() else None, "epoch": epoch(),
             "paused": bool(w.get("paused")), "publishing": github.publishing(),
             "approval_required": github.requires_approval(), "allowed_repos": _allowed_repos(),
-            "watcher": w, "runs": _runs(), "pending": _pending(), "sentinel": sentinel, "now": time.time()}
+            "watcher": w, "runs": _runs(), "pending": _pending(), "sentinel": sentinel,
+            "server_day": time.strftime("%Y%m%d"), "now": time.time()}
 
 
 def run_detail(run_id: str) -> dict:
@@ -322,20 +323,21 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._valid_host():
             return self._send({"error": "invalid Host header"}, code=403)
-        asset = self.path[1:]
+        parsed = urlparse(self.path)
+        route = parsed.path
+        asset = route[1:]
         if asset in WEB_ASSETS:
             return self._send(PAGE.with_name(asset).read_text(encoding="utf-8"), WEB_ASSETS[asset] + "; charset=utf-8")
-        if self.path in PAGES:
+        if route in PAGES:
             tok = getattr(self.server, "csrf_token", _FALLBACK_TOKEN)
-            html = PAGES[self.path].read_text(encoding="utf-8").replace(
+            html = PAGES[route].read_text(encoding="utf-8").replace(
                 '<meta name="prowl-token" content="">', f'<meta name="prowl-token" content="{tok}">', 1
             )
             return self._send(html, "text/html; charset=utf-8")
-        if self.path == "/api/state":
+        if route == "/api/state":
             return self._send(state())
-        m = re.fullmatch(r"/api/run\?id=(.+)", self.path)
-        if m:
-            run_id = unquote(m.group(1))
+        if route == "/api/run":
+            run_id = (parse_qs(parsed.query).get("id") or [""])[0]
             if _safe_run_dir(run_id):
                 return self._send(run_detail(run_id))
         self._send({"error": "not found"}, code=404)

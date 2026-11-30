@@ -84,6 +84,46 @@ def test_claude_code_kill_switch_aborts_waiting_process(backend, monkeypatch):
         trace.clear_kill()
 
 
+def test_claude_code_kill_reaps_process_with_wait(backend, monkeypatch):
+    import time
+    from prowl import trace
+
+    class ReapableProc:
+        def __init__(self, *a, **kw):
+            self.pid = 77777
+            self._handle = None
+            self.waited = False
+            self._rc = None
+
+        def communicate(self, prompt):
+            trace.kill("reap test")
+            time.sleep(0.5)
+            return "", ""
+
+        def wait(self, timeout=None):
+            self.waited = True
+            self._rc = -9
+            return self._rc
+
+        def poll(self):
+            return self._rc
+
+    procs = []
+
+    def spawn(*a, **kw):
+        p = ReapableProc(*a, **kw)
+        procs.append(p)
+        return p
+
+    monkeypatch.setattr("prowl.models.subprocess.Popen", spawn)
+    monkeypatch.setattr("prowl.tools._kill_tree", lambda p, job=None: None)
+    try:
+        assert backend.next() is None
+        assert procs and procs[0].waited is True and procs[0].poll() is not None
+    finally:
+        trace.clear_kill()
+
+
 def test_anthropic_stream_watchdog_closes_stream_on_kill(monkeypatch):
     import sys
     import threading

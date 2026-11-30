@@ -57,7 +57,11 @@ def treg(answers, **kw):
 def test_compact_system_prompt_fits_the_route():
     assert len(SYSTEM_COMPACT.encode("utf-8")) < 500
     for kind in agent.TASKS_SHORT:
+        assert len(agent.build_compact_system(kind).encode("utf-8")) < 500
         assert len(agent.build_task({"type": kind, "repo": "x", "title": "t" * 200}, compact=True).encode("utf-8")) <= 450
+    pr_sys = agent.build_compact_system("pull_request")
+    for tool_name in ("review_changes", "read_diff", "compare_tests", "who_uses"):
+        assert tool_name in pr_sys
 
 
 def test_compact_prompt_utf8_bytes_and_treg_tools_documented():

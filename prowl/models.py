@@ -518,7 +518,7 @@ class ClaudeCodeBackend(JsonActionBackend):
         return "\n".join(parts)
 
     def _ask(self):
-        from .tools import _kill_tree
+        from .tools import _close_win_job, _kill_tree, _win_assign_job
 
         run_epoch = getattr(self, "run_epoch", None)
         if not is_live(run_epoch):
@@ -534,18 +534,36 @@ class ClaudeCodeBackend(JsonActionBackend):
                                     stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", **kw)
         except OSError as e:
             raise BackendError(f"claude-code: cannot start {self.binary}: {e}", fatal=True)
+        job = _win_assign_job(proc)
         box = {}
         th = threading.Thread(target=lambda: box.update(out=proc.communicate(self.prompt())), daemon=True)
         th.start()
         deadline = time.time() + self.TIMEOUT_S
-        while th.is_alive():
-            if not is_live(run_epoch):
-                _kill_tree(proc)
-                return None
-            if time.time() > deadline:
-                _kill_tree(proc)
-                raise BackendError(f"claude-code: no answer within {self.TIMEOUT_S}s")
-            th.join(0.01)
+        try:
+            while th.is_alive():
+                if not is_live(run_epoch):
+                    _kill_tree(proc, job=job) if job is not None else _kill_tree(proc)
+                    if hasattr(proc, "wait"):
+                        try:
+                            proc.wait(timeout=2)
+                        except (OSError, subprocess.TimeoutExpired):
+                            pass
+                    return None
+                if time.time() > deadline:
+                    _kill_tree(proc, job=job) if job is not None else _kill_tree(proc)
+                    if hasattr(proc, "wait"):
+                        try:
+                            proc.wait(timeout=2)
+                        except (OSError, subprocess.TimeoutExpired):
+                            pass
+                    raise BackendError(f"claude-code: no answer within {self.TIMEOUT_S}s")
+                th.join(0.01)
+        except BaseException:
+            if getattr(proc, "poll", lambda: 0)() is None:
+                _kill_tree(proc, job=job) if job is not None else _kill_tree(proc)
+            raise
+        finally:
+            _close_win_job(job)
         stdout, stderr = box["out"]
         try:
             d = json.loads(stdout)

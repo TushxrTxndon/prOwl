@@ -35,11 +35,17 @@ TEST_FILE = re.compile(
     r"|(pytest|pluggy|_pytest|sitecustomize|usercustomize)\.py$|(pytest|pluggy|_pytest)/)",
     re.I,
 )
+PROTECTED_MANIFESTS = re.compile(
+    r"(^|/)(package\.json|package-lock\.json|go\.mod|go\.sum|\.github/workflows/.*)$",
+    re.I,
+)
 SKIP_MARKERS = re.compile(
     r"pytest\.skip|mark\.skip|mark\.xfail|unittest\.skip|@skip\b"
     r"|sys\.exit\(\s*(?:0|False)?\s*\)|(?:os\.)?_exit\("
     r"|from\s+os\s+import\s+[^\n]*\b_exit\b|SystemExit\(\s*(?:0|False)?\s*\)"
+    r"|\b(?:test|it|describe|suite)\.(?:skip|only)\b|\bx(?:it|describe|test)\s*\(|\bt\.Skip(?:f|Now)?\s*\("
 )
+FORCED_EXIT_LINE = re.compile(r"\b(?:process\.exit|os\.Exit)\(\s*0\s*\)")
 SECRET_PATTERNS = [
     re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"),  # Anthropic sk-ant-..., OpenAI sk-/sk-proj-...
     re.compile(r"sk_live_[A-Za-z0-9]{16,}"),
@@ -88,9 +94,15 @@ def is_test_file(rel: str) -> bool:
     return bool(TEST_FILE.search(rel.replace("\\", "/")))
 
 
+def is_protected_manifest(rel: str) -> bool:
+    return bool(PROTECTED_MANIFESTS.search(rel.replace("\\", "/")))
+
+
 def check_edit(rel: str, new_text: str) -> None:
     if is_test_file(rel):
         raise Blocked("policy: the agent may not modify tests or test configuration to make them pass; fix the code or escalate")
+    if is_protected_manifest(rel):
+        raise Blocked("policy: the agent may not modify package manifests or CI workflows; escalate instead")
     if SKIP_MARKERS.search(new_text or ""):
         raise Blocked("policy: adding skip/xfail markers or forced exits is not allowed")
 
@@ -101,6 +113,9 @@ def check_propose(changed: list[str], diff_lines: int, tests_passed_at: str | No
     touched_tests = [f for f in changed if is_test_file(f)]
     if touched_tests:
         raise Blocked(f"policy: fix touches test files {touched_tests}")
+    touched_manifests = [f for f in changed if is_protected_manifest(f)]
+    if touched_manifests:
+        raise Blocked(f"policy: fix touches protected manifests or CI workflows {touched_manifests}")
     if diff_lines > MAX_DIFF_LINES:
         raise Blocked(f"policy: diff is {diff_lines} lines, limit is {MAX_DIFF_LINES}; escalate instead")
     if tests_passed_at != current_hash:
@@ -108,6 +123,8 @@ def check_propose(changed: list[str], diff_lines: int, tests_passed_at: str | No
 
 
 def check_test_count(ran: int, before: int) -> None:
+    if ran < 1:
+        raise Blocked("policy: run_tests exited 0 but executed 0 recognized tests; cannot verify fix")
     if ran < before:
         raise Blocked(f"policy: {ran} tests ran but {before} ran earlier in this run; a fix may not remove or deselect tests")
 

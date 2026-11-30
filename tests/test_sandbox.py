@@ -138,6 +138,9 @@ def test_ensure_image_error_raises_and_node_go_parsers(tmp_path, monkeypatch):
     assert t.tests_ran(jest_out) == 3
     assert t.failed_tests(jest_out) == {"Cart > rejects negative quantity"}
 
+    vitest_out = " Test Files  1 passed (1)\n      Tests  2 passed (2)\n"
+    assert t.tests_ran(vitest_out) == 2
+
     go_out = "=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\n=== RUN   TestSub\n--- FAIL: TestSub (0.01s)\nFAIL\texample.com/calc\t0.012s\n"
     assert t.tests_ran(go_out) == 2
     assert t.failed_tests(go_out) == {"TestSub"}

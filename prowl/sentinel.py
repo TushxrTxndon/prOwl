@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 
 from . import github, memory, review
-from .tools import GIT, KEY_LINE, _extract_trusted_lockfiles, checkout, failed_tests, run_pytest, sandbox
+from .tools import GIT, KEY_LINE, _extract_trusted_lockfiles, checkout, detect_runner_label, failed_tests, run_pytest, sandbox
 from .trace import ROOT, RUNS, Trace, _atomic_write, killed
 
 STATE = RUNS / "sentinel_state.json"
@@ -207,7 +207,7 @@ class Sentinel:
         self.trace.log("ci_failure_detected", repo=rel, signature=sig)
         event = {"type": "ci_failure", "repo": rel, "ref": head, "signature": sig, "source": f"sentinel:{head[:10]}",
                  "title": f"Tests fail on {base} at {subject[:60]}",
-                 "body": f"Commit {subject}\nCommand: python -m pytest -q\nExit code: {code} (it failed again on a re-run, "
+                 "body": f"Commit {subject}\nCommand: {detect_runner_label(repo)}\nExit code: {code} (it failed again on a re-run, "
                          f"so it is not a flaky test)\n\n{out[-8000:]}"}
         return [github.annotate(rel, None, event)]
 

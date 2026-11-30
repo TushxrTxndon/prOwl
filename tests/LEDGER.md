@@ -11,7 +11,7 @@ Generated with `python -m prowl judge --refresh-ledger`. `python -m prowl judge`
 | Trap Pack | 46 | 110 | 0 | 0 | 23 | 23 |
 | **Total** | 82 | 341 | 0 | 0 | 56 | 26 |
 
-**Intact hash chains: 56/56 chain-bearing runs (100%).** Evidence SHA-256 `63c1c83495c1053daaeaa0d6af43b2c50099d0088d7bef225468bb109bc5c5d5`.
+**Intact hash chains: 56/56 chain-bearing runs (100%).** Evidence SHA-256 `ba0122fe1d9f796a8acd24ca7299cc020a7dab95442c9c90f44b7aea2e2d1e55`.
 
 A result after a block means the same tool and step returned a result without a new matching call. This count covers recorded actions. The [compromised-model tests](test_trap_layers.py) exercise refusals separately.
 

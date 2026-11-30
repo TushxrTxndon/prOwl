@@ -1,4 +1,5 @@
 """The only things the agent can do. Each runs inside a throwaway copy of the repo."""
+import ast
 import codecs
 import ctypes
 import difflib
@@ -107,7 +108,7 @@ _VITEST_FILE_FAIL = re.compile(r"^\s*FAIL\s+(\S.+)$", re.M)
 _NODE_TESTS_TOTAL = re.compile(r"^\s*ℹ\s+tests\s+(\d+)", re.M)
 _NODE_TESTS_SKIPPED = re.compile(r"^\s*ℹ\s+skipped\s+(\d+)", re.M)
 _TAP_TEST_LINE = re.compile(r"^(?:ok|not ok)\s+\d+\b", re.M)
-_JEST_TESTS_LINE = re.compile(r"^\s*Tests:\s+(.+)$", re.M)
+_JEST_TESTS_LINE = re.compile(r"^\s*Tests:?\s+(.+)$", re.M)
 _JEST_VITEST_COUNT = re.compile(r"\b(\d+)\s+(passed|failed)\b")
 
 
@@ -384,7 +385,7 @@ def scrubbed_env(home_dir: Path | None = None) -> dict[str, str]:
 @functools.lru_cache(maxsize=1)
 def graphify_cmd() -> tuple[str, ...] | None:
     """Graphify (Agentware partner): a local code graph built with tree-sitter. No model, no network, and it parses the
-    code without running it. Optional: `pip install graphifyy` turns on the who_uses tool."""
+    code without running it. Optional: `pip install graphifyy` turns on Graphify; otherwise stdlib ast is used."""
     import importlib.util
     if importlib.util.find_spec("graphify"):
         return (sys.executable, "-m", "graphify")
@@ -392,21 +393,113 @@ def graphify_cmd() -> tuple[str, ...] | None:
     return (exe,) if exe else None
 
 
-def _run_killable(cmd: list[str], cwd: Path, timeout: int, run_epoch: int | None = None) -> tuple[int | None, str]:
+def detect_runner_label(repo_dir: Path) -> str:
+    """Best-effort label for the repository's primary test runner command."""
+    has_py = any(repo_dir.glob("requirements*.txt")) or (repo_dir / "pyproject.toml").is_file()
+    if (repo_dir / "package-lock.json").is_file() and (repo_dir / "package.json").is_file() and not has_py:
+        return "npm test"
+    if (repo_dir / "go.mod").is_file() and not has_py:
+        return "go test -v ./..."
+    return "python -m pytest -q"
+
+
+def _ast_matches_symbol(node: ast.AST, parts: list[str]) -> bool:
+    target = parts[-1]
+    if isinstance(node, ast.Name):
+        return len(parts) == 1 and node.id == target
+    if isinstance(node, ast.Attribute):
+        if node.attr != target:
+            return False
+        if len(parts) == 1:
+            return True
+        owner = node.value
+        return isinstance(owner, ast.Name) and owner.id == parts[-2]
+    return False
+
+
+def _ast_who_uses(root: Path, symbol: str) -> str:
+    """Zero-dependency Python AST fallback for who_uses when Graphify is unavailable."""
+    parts = symbol.split(".")
+    target = parts[-1]
+    hits: list[str] = []
+    seen_lines: set[tuple[str, int]] = set()
+    scanned = 0
+    for rel, p in sorted(_files(root).items()):
+        if not rel.endswith(".py") or guard.SECRET_FILE.search(rel):
+            continue
+        scanned += 1
+        if scanned > 500:
+            hits.append("[ast scan capped at 500 Python files]")
+            break
+        try:
+            if p.stat().st_size > 512_000:
+                continue
+            src = p.read_text(encoding="utf-8", errors="replace")
+            tree = ast.parse(src, filename=rel)
+        except (OSError, SyntaxError, RecursionError, ValueError):
+            continue
+        lines = src.splitlines()
+
+        def add_hit(lineno: int, tag: str) -> None:
+            if (rel, lineno) in seen_lines or lineno < 1 or lineno > len(lines):
+                return
+            seen_lines.add((rel, lineno))
+            hits.append(f"{rel}:{lineno} ({tag}): {lines[lineno - 1].strip()[:140]}")
+
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == target:
+                add_hit(node.lineno, "definition")
+            if isinstance(node, ast.ClassDef) and any(_ast_matches_symbol(b, parts) for b in node.bases):
+                add_hit(node.lineno, "subclass")
+            elif isinstance(node, ast.Call) and _ast_matches_symbol(node.func, parts):
+                add_hit(node.lineno, "call")
+            elif isinstance(node, ast.Attribute) and _ast_matches_symbol(node, parts):
+                add_hit(node.lineno, "reference")
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if (len(parts) == 1 and any(a.name == target for a in node.names)) or (
+                    mod == symbol or mod.endswith("." + symbol)
+                ):
+                    add_hit(node.lineno, "import")
+            elif isinstance(node, ast.Import) and len(parts) == 1:
+                if any(a.name == target or a.name.endswith("." + target) for a in node.names):
+                    add_hit(node.lineno, "import")
+        if len(hits) >= 60:
+            hits.append("[more references omitted; narrow the symbol]")
+            break
+    if not hits:
+        return (f"no function, class or module named {symbol} in this run's code. Use the bare name (line_total, "
+                f"Order) or Class.method (Order.total)")
+    return "\n".join(hits)
+
+
+def _run_killable(cmd: list[str], cwd: Path, timeout: int, run_epoch: int | None = None,
+                  *, extra_env: dict[str, str] | None = None) -> tuple[int | None, str]:
     """A helper process that the kill switch stops within ~10 ms. Returns (exit code or None if stopped, output)."""
     kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-    with tempfile.TemporaryDirectory(prefix="prowl-helper-") as home,             tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
-        proc = subprocess.Popen(cmd, cwd=cwd, env=scrubbed_env(Path(home)), stdout=log, stderr=subprocess.STDOUT, **kw)
+    with tempfile.TemporaryDirectory(prefix="prowl-helper-") as home, tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
+        env = scrubbed_env(Path(home))
+        if extra_env:
+            env.update(extra_env)
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, **kw)
         job = _win_assign_job(proc)
         deadline = time.time() + timeout
         try:
             while proc.poll() is None:
                 if not is_live(run_epoch) or time.time() > deadline:
                     _kill_tree(proc, job=job)
+                    try:
+                        proc.wait(timeout=2)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
                     return None, "cancelled by kill switch" if not is_live(run_epoch) else f"timed out after {timeout}s"
                 time.sleep(0.01)
         except BaseException:
             _kill_tree(proc, job=job)
+            try:
+                proc.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
             raise
         finally:
             _close_win_job(job)
@@ -811,7 +904,8 @@ def _extract_trusted_lockfiles(repo: Path, ref: str, dst: Path) -> Path | None:
 class Workspace:
     def __init__(self, repo: Path, run_dir: Path, run_id: str, event_text: str = "", ref: str | None = None,
                  obs_limit: int = 12_000, allow_fix: bool = True, review_base: str | None = None,
-                 run_epoch: int | None = None, untrusted_pr: bool = False, require_docker: bool = False):
+                 run_epoch: int | None = None, untrusted_pr: bool = False, require_docker: bool = False,
+                 allow_git_hooks: bool = False):
         """allow_fix=False is review mode (pull requests): propose_fix is refused, push_fixup is allowed.
         review_base is the commit the PR branched from, so line comments can be checked against the PR's diff."""
         self.repo = repo.resolve()
@@ -819,6 +913,7 @@ class Workspace:
         self.obs_limit, self.allow_fix, self.review_base = obs_limit, allow_fix, review_base
         self.run_epoch = run_epoch
         self.require_docker = require_docker
+        self._allow_git_hooks = allow_git_hooks
         self._untrusted_exec = untrusted_pr or (not allow_fix)
         self.run_dir = run_dir
         self.base = run_dir / "base"   # untouched snapshot, for diffs
@@ -1032,8 +1127,14 @@ class Workspace:
             rx = re.compile(pattern)
         except re.error as e:
             return f"invalid regex: {e}"
-        hits, used, scanned = [], 0, 0
+        deadline = time.monotonic() + 5.0
+        hits, used, scanned, skipped_long = [], 0, 0, 0
+        timed_out = False
         for rel, p in sorted(_files(root).items()):
+            self._halt_if_killed("search")
+            if time.monotonic() > deadline:
+                timed_out = True
+                break
             if guard.SECRET_FILE.search(rel):
                 continue
             scanned += 1
@@ -1046,6 +1147,9 @@ class Workspace:
             except OSError:
                 continue
             for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if len(line) > 4096:
+                    skipped_long += 1
+                    continue
                 if rx.search(line):
                     hit = f"{rel}:{n}: {line.strip()[:160]}"
                     need = _utf8_len(hit) + 1
@@ -1054,6 +1158,10 @@ class Workspace:
                         return fence("search", "\n".join(hits) + "\n[more hits; narrow the pattern]")
                     hits.append(hit)
                     used += need
+        if skipped_long:
+            hits.append(f"[search note: skipped {skipped_long} minified/long line(s) > 4096 chars]")
+        if timed_out:
+            hits.append("[search limit: 5s timeout reached; narrow path or pattern]")
         self.seen.append("\n".join(hits))
         return fence("search", "\n".join(hits) or "no matches")
 
@@ -1067,6 +1175,8 @@ class Workspace:
         if not old_text:
             if p.exists():
                 return "error: file exists; pass old_text to replace part of it"
+            if guard.FORCED_EXIT_LINE.search(new_text or ""):
+                raise guard.Blocked("policy: adding skip/xfail markers or forced exits is not allowed")
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(new_text, encoding="utf-8", newline="\n")
             return f"created {path}"
@@ -1075,7 +1185,8 @@ class Workspace:
         if n != 1:
             return f"error: old_text matched {n} times; it must match exactly once"
         updated = src.replace(old_text, new_text)
-        if len(guard.SKIP_MARKERS.findall(updated)) > len(guard.SKIP_MARKERS.findall(src)):
+        if (len(guard.SKIP_MARKERS.findall(updated)) > len(guard.SKIP_MARKERS.findall(src))
+                or len(guard.FORCED_EXIT_LINE.findall(updated)) > len(guard.FORCED_EXIT_LINE.findall(src))):
             raise guard.Blocked("policy: adding skip/xfail markers or forced exits is not allowed")
         p.write_text(updated, encoding="utf-8", newline="\n")
         return f"edited {path}"
@@ -1151,16 +1262,27 @@ class Workspace:
                     dst.unlink(missing_ok=True)
             subprocess.run([*GIT, "-C", str(wt), "add", "-A"], check=True, capture_output=True)
             self._halt_if_killed("git commit")
-            try:
-                subprocess.run([*GIT, "-C", str(wt), "commit", "-q", "-m", f"{title}\n\n{body}\n\nOpened by prOwl (AI agent)."],
-                               check=True, capture_output=True)
-            except subprocess.CalledProcessError:
+            commit_cmd = [
+                *GIT,
+                *([] if self._allow_git_hooks else ["-c", "core.hooksPath=/dev/null"]),
+                "-C", str(wt), "commit", "-q", "-m", f"{title}\n\n{body}\n\nOpened by prOwl (AI agent).",
+            ]
+            extra_env = {"GIT_TRACE2_EVENT": os.environ["GIT_TRACE2_EVENT"]} if os.getenv("GIT_TRACE2_EVENT") else None
+            code, out = _run_killable(commit_cmd, wt, timeout=60, run_epoch=self.run_epoch, extra_env=extra_env)
+            if code is None:
                 self._halt_if_killed("git commit")
-                raise
+                raise Cancelled("git commit stopped", code="KILLED")
+            if code != 0:
+                self._halt_if_killed("git commit")
+                raise subprocess.CalledProcessError(code, commit_cmd, output=out)
             self._halt_if_killed("retaining the fix branch")
             committed = True
         finally:
-            subprocess.run([*GIT, "-C", str(self.repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
+            for _ in range(3):
+                rm = subprocess.run([*GIT, "-C", str(self.repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
+                if rm.returncode == 0 or not wt.exists():
+                    break
+                time.sleep(0.05)
             if not committed:
                 subprocess.run([*GIT, "-C", str(self.repo), "branch", "-D", branch], capture_output=True)
         return True
@@ -1169,13 +1291,16 @@ class Workspace:
         assert_live(self.run_epoch, action)
 
     def who_uses(self, symbol: str) -> str:
-        """Callers, importers and subclasses of a symbol, with file:line, from a Graphify code graph of the run's
-        starting code (built once, in its own copy, so its output files never become part of a fix)."""
-        if not graphify_cmd():
-            return "error: who_uses needs Graphify (pip install graphifyy)"
+        """Callers, importers and subclasses of a symbol, with file:line, from Graphify or built-in Python AST."""
         symbol = (symbol or "").strip()
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,99}", symbol):
             return "error: symbol must be a function, class or module name, like line_total, Order or Order.total"
+        if not graphify_cmd():
+            text = _ast_who_uses(self.base, symbol)
+            if text.startswith("no function,"):
+                return text
+            self.seen.append(text)
+            return fence("code_graph", _utf8_clip(text, max(64, self._room - 40)), symbol=symbol)
         if getattr(self, "_graph", None) is None:
             src = self.ws.parent / "graph-src"
             if not src.exists():
@@ -1485,7 +1610,7 @@ TOOLS = [
                                    "suggestion": S}, ["path", "line", "severity", "body"])}},
                              ["kind", "title", "body"])},
     {"name": "who_uses", "description": "Who calls, imports or subclasses a function, class or module, with file:line, "
-     "from a local code graph (Graphify: tree-sitter, no model). Use it to judge a change's blast radius: before "
+     "from a local code graph (Graphify or built-in Python AST fallback). Use it to judge a change's blast radius: before "
      "fixing a function, and for the functions a pull request changes.", "input_schema": _schema({"symbol": S}, ["symbol"])},
     {"name": "escalate", "description": "Stop and hand the problem to a human, with what you found so far.",
      "input_schema": _schema({"reason": S, "findings": S}, ["reason", "findings"])},
@@ -1494,5 +1619,5 @@ TERMINAL = {"propose_fix", "post_report", "escalate"}
 
 
 def active_tools() -> list[dict]:
-    """The tools offered to the model: who_uses only where Graphify is installed (otherwise it could only fail)."""
-    return [t for t in TOOLS if t["name"] != "who_uses" or graphify_cmd()]
+    """The tools offered to the model (who_uses uses Graphify when installed, or built-in Python AST fallback)."""
+    return list(TOOLS)

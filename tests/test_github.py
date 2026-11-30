@@ -254,8 +254,54 @@ def test_change_request_with_no_qualifying_evidence_is_a_comment(hub, finding):
     assert acts[-1]["status"] == "done"
     _, payload = fake.posts[-1]
     assert payload["event"] == "COMMENT" and "**Verdict: comment**" in payload["body"]
-    assert "verified diff quote" in payload["body"]
+    assert "verified diff line" in payload["body"]
     assert bool(payload["comments"]) == (finding == "nit")
+
+
+def test_request_changes_preserved_when_source_line_redacted(hub):
+    w, fake, bare, tmp_path = hub
+    src = tmp_path / "src"
+    git(src, "checkout", "-q", PR_BRANCH)
+    path = src / "shop" / "orders.py"
+    code_line = '        url = "https://api.stripe.com/v1/charges"  # ERR-CODE-1234'
+    path.write_text(path.read_text(encoding="utf-8") + f"\n{code_line}\n", encoding="utf-8", newline="\n")
+    git(src, "commit", "-qam", "Add external payment endpoint")
+    git(src, "push", "-q", str(bare), "HEAD:refs/pull/1/head")
+    fake.data[f"repos/{SLUG}/pulls?state=open&per_page=50"][0]["head"]["sha"] = git(src, "rev-parse", "HEAD")
+
+    _, found = events_of(w, tmp_path)
+    pr = found["pull_request"]
+    ln = line_of(src, pr["ref"], "api.stripe.com")
+    res = daemon.handle(pr, ScriptedBackend([{"tool": "post_report", "args": {
+        "kind": "review", "title": "Payment URL issue", "body": "Unchecked charge endpoint.",
+        "verdict": "request_changes",
+        "findings": [{"path": "shop/orders.py", "line": ln, "severity": "high", "body": "Missing timeout."}],
+    }}]), retry=False)
+    report = json.loads((daemon.OUTBOX / res["run_id"] / "review.json").read_text(encoding="utf-8"))
+    assert report["findings"][0]["anchored"] is True
+    assert report["findings"][0]["source_line"] is None
+    acts = github.publish(pr, res, gh=github.GitHub(fake), live=True)
+    assert acts[-1]["status"] == "done" and fake.posts[-1][1]["event"] == "REQUEST_CHANGES"
+
+
+def test_preflight_read_aborts_on_stale_run_epoch(hub):
+    w, fake, _, tmp_path = hub
+    _, found = events_of(w, tmp_path)
+    pr = found["pull_request"]
+    seen_epochs = []
+
+    class EpochGH(github.GitHub):
+        def get(self, path: str, *, run_epoch: int | None = None):
+            seen_epochs.append(run_epoch)
+            trace.assert_live(run_epoch, "preflight")
+            return super().get(path, run_epoch=run_epoch)
+
+    stale = trace.epoch()
+    trace.kill("stop")
+    trace.clear_kill()
+    with pytest.raises(trace.Cancelled, match="epoch changed"):
+        github._require_current_pr(EpochGH(fake), pr, run_epoch=stale)
+    assert seen_epochs == [stale]
 
 
 def test_new_head_test_failure_can_support_change_request_without_line_finding(hub):

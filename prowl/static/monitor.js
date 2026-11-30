@@ -69,7 +69,7 @@ function pickStation(k) {
 }
 function stationCounts() {
   const date = new Date();
-  const day = `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, "0")}${String(date.getDate()).padStart(2, "0")}`;
+  const day = S.server_day || `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, "0")}${String(date.getDate()).padStart(2, "0")}`;
   const today = S.runs.filter(r => r.id.startsWith(day)), c = {};
   c.repo = today.filter(r => /^(sentinel|branch):/.test(r.source || "")).length;
   c.inbox = today.length - c.repo;
@@ -232,6 +232,10 @@ function actionText(c) {
   const i = c.input || {};
   switch (c.tool) {
     case "read_event": return i.offset ? `Read more of the event` : "Read the event";
+    case "review_changes": return i.section === "guidelines" ? "Read the review guidelines" : "Listed changed files";
+    case "read_diff": return i.path ? `Read diff for ${i.path}` : "Read PR diff";
+    case "compare_tests": return "Compared PR head and base tests";
+    case "who_uses": return `Checked callers of ${i.symbol}`;
     case "list_files": return `Listed files in ${i.path || "."}`;
     case "read_file": return `Read ${i.path}` + (i.start_line ? ` lines ${i.start_line}–${i.end_line || "end"}` : "");
     case "search": return `Searched for ${i.pattern}`;
@@ -311,7 +315,7 @@ function stepsHtml(recs) {
         body += `<div class="act"><span class="lamp ${lamp}" aria-hidden="true"></span>${esc(actionText(r))}` +
           (res && res.kind === "tool_result" ? ` <span class="res">${esc(resultText(r.tool, res.output || ""))}</span>` : "") + `</div>`;
         if (r.tool === "edit_file") body += `<pre class="diff">${diffHtml((r.input.old_text || "").split("\n").map(l => "-" + l).join("\n") + "\n" + (r.input.new_text || "").split("\n").map(l => "+" + l).join("\n"))}</pre>`;
-        if (res && res.kind === "tool_result" && ["run_tests", "read_file", "search", "read_event", "list_files"].includes(r.tool))
+        if (res && res.kind === "tool_result" && ["run_tests", "read_file", "search", "read_event", "list_files", "review_changes", "read_diff", "compare_tests", "who_uses"].includes(r.tool))
           body += `<details data-key="${esc(key)}"${open.has(key) ? " open" : ""}><summary>Show output</summary><pre>${esc(res.output)}</pre></details>`;
       } else if (r.kind === "guard_block") {
         body += `<p class="blocked"><strong>Blocked by the guard.</strong> ${esc(r.reason)}</p>`;
@@ -433,7 +437,8 @@ function renderRun() {
   if (overview.rendered !== markup) { overview.innerHTML = markup; overview.rendered = markup; }
   $("run-meta").innerHTML = `<span class="state"><span class="lamp ${lampFor(s.state)}" aria-hidden="true"></span>${esc(OUTCOME[s.state] || s.state)}</span>
     <span>${esc(TYPE[s.type] || s.type || "")}</span><span>${esc(event?.github?.slug || s.repo || "")}</span><span>Started ${esc(hhmm(s.started))}</span>
-    <span>${esc(s.backend || "")} ${s.model ? "(" + esc(s.model) + ")" : ""}</span>`;
+    <span>${esc(s.backend || "")} ${s.model ? "(" + esc(s.model) + ")" : ""}</span>`
+    + (s.backend === "replay" ? `<span class="pill">Replay (recorded decisions)</span>` : "");
   const sp = Math.min(100, 100 * (s.step || 0) / (s.max_steps || 30)), cp = Math.min(100, 100 * (s.cost_usd || 0) / (s.max_cost || 1));
   $("gauges").innerHTML = `<div class="gauge${sp > 75 ? " hot" : ""}" role="img" aria-label="${esc(s.step)} of ${esc(s.max_steps)} steps used">Steps ${esc(s.step)} of ${esc(s.max_steps)}<div class="bar-o"><div class="bar-i" style="width:${sp}%"></div></div></div>
     <div class="gauge${cp > 75 ? " hot" : ""}" role="img" aria-label="${money(s.cost_usd)} of ${money(s.max_cost)} spent">Spent ${money(s.cost_usd)} of ${money(s.max_cost)}<div class="bar-o"><div class="bar-i" style="width:${cp}%"></div></div></div>`;

@@ -30,20 +30,15 @@ def _wait(predicate) -> None:
         time.sleep(0.01)
 
 
-def _install_pre_commit_hook(repo: Path, ready_file: Path, stop_file: Path) -> None:
-    """Install a real git pre-commit hook that signals readiness and blocks until STOP exists."""
+def _install_pre_commit_hook(repo: Path, ready_file: Path) -> None:
+    """Install a real non-cooperative git pre-commit hook that signals readiness and sleeps."""
     hooks_dir = repo.parent / "hooks"
     hooks_dir.mkdir(parents=True, exist_ok=True)
     hook_py = hooks_dir / "wait_for_kill.py"
     hook_py.write_text(
         "import pathlib, sys, time\n"
         f"pathlib.Path({str(ready_file)!r}).write_text('ready\\n', encoding='utf-8')\n"
-        f"stop = pathlib.Path({str(stop_file)!r})\n"
-        "deadline = time.monotonic() + 65\n"
-        "while not stop.exists():\n"
-        "    if time.monotonic() >= deadline:\n"
-        "        sys.exit(1)\n"
-        "    time.sleep(0.005)\n"
+        "time.sleep(65)\n"
         "sys.exit(1)\n",
         encoding="utf-8",
         newline="\n",
@@ -72,7 +67,7 @@ def _run_worker(port: int, manual: bool, evidence_dir: Path | None = None) -> in
     repo = trace.HOME / "shop"
     make_demo_repo(repo)
     ready_file = trace.HOME / "commit-ready"
-    _install_pre_commit_hook(repo, ready_file, trace.STOP_FILE)
+    _install_pre_commit_hook(repo, ready_file)
     git_log = trace.HOME / "git-commands.jsonl"
     os.environ["GIT_TRACE2_EVENT"] = str(git_log)
     started = trace.clear_kill()
@@ -95,7 +90,7 @@ def _run_worker(port: int, manual: bool, evidence_dir: Path | None = None) -> in
     ])
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
-            run = pool.submit(agent.run, {k: v for k, v in event.items() if k != "github"}, backend)
+            run = pool.submit(agent.run, {k: v for k, v in event.items() if k != "github"}, backend, allow_git_hooks=True)
             _wait(lambda: ready_file.exists() or run.done())
             if not ready_file.exists():
                 raise RuntimeError(f"fixture did not reach the Git commit hook ({run.result()['outcome']})")

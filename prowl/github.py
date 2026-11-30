@@ -503,13 +503,12 @@ def plan(event: dict, res: dict) -> list[dict]:
         evidence = rv.get("evidence") or {}
         policy = ""
         if verdict == "request_changes":
-            quoted_blocker = any(f.get("severity") in {"high", "medium"} and f.get("source_line")
-                                 for f in anchored)
+            anchored_blocker = any(f.get("severity") in {"high", "medium"} and f.get("anchored") for f in anchored)
             new_failures = evidence.get("new_failures")
-            if not event.get("base") or not (quoted_blocker or type(new_failures) is int and new_failures > 0):
+            if not event.get("base") or not (anchored_blocker or type(new_failures) is int and new_failures > 0):
                 verdict = "comment"
-                policy = ("Published as a comment. A change request requires a medium or high finding with a "
-                          "verified diff quote, or a test failure seen on the PR head and absent on its merge base.")
+                policy = ("Published as a comment. A change request requires a medium or high finding anchored to a "
+                          "verified diff line, or a test failure seen on the PR head and absent on its merge base.")
         elif verdict == "approve":
             verdict = "comment"
             policy = "Published as a comment. Approval is a human decision."
@@ -568,13 +567,13 @@ def plan(event: dict, res: dict) -> list[dict]:
     return acts
 
 
-def _require_current_pr(gh: GitHub, event: dict) -> None:
+def _require_current_pr(gh: GitHub, event: dict, *, run_epoch: int | None = None) -> None:
     meta = event["github"]
     number = meta["pr"]
     if type(number) is not int or number < 1:
         raise GitHubError("invalid pull request number")
     guard.validate_slug(meta["slug"])
-    pr = _preflight_read(gh, f"repos/{meta['slug']}/pulls/{number}")
+    pr = _preflight_read(gh, f"repos/{meta['slug']}/pulls/{number}", run_epoch=run_epoch)
     if not isinstance(pr, dict):
         raise ReviewPreflightError("GitHub returned invalid pull request metadata")
     if pr.get("state") != "open" or pr.get("draft"):
@@ -595,14 +594,14 @@ def _require_current_pr(gh: GitHub, event: dict) -> None:
     reviewed_base = event.get("base")
     if not reviewed_base:  # Older manual events may only pin the head.
         return
-    ref = _preflight_read(gh, f"repos/{meta['slug']}/git/ref/heads/{quote(base_ref, safe='/')}")
+    ref = _preflight_read(gh, f"repos/{meta['slug']}/git/ref/heads/{quote(base_ref, safe='/')}", run_epoch=run_epoch)
     target = ref.get("object") if isinstance(ref, dict) else None
     base_tip = target.get("sha") if isinstance(target, dict) else None
     if not isinstance(base_tip, str) or not COMMIT_SHA.fullmatch(base_tip):
         raise ReviewPreflightError("GitHub did not report a valid target commit")
     if base_tip == meta.get("base_tip"):
         return
-    comparison = _preflight_read(gh, f"repos/{meta['slug']}/compare/{base_tip}...{head_sha}?per_page=1")
+    comparison = _preflight_read(gh, f"repos/{meta['slug']}/compare/{base_tip}...{head_sha}?per_page=1", run_epoch=run_epoch)
     merge_base = comparison.get("merge_base_commit") if isinstance(comparison, dict) else None
     actual_base = merge_base.get("sha") if isinstance(merge_base, dict) else None
     if not isinstance(actual_base, str) or not COMMIT_SHA.fullmatch(actual_base):
@@ -611,9 +610,9 @@ def _require_current_pr(gh: GitHub, event: dict) -> None:
         raise StaleReview("pull request merge base changed since the review")
 
 
-def _preflight_read(gh: GitHub, path: str):
+def _preflight_read(gh: GitHub, path: str, *, run_epoch: int | None = None):
     try:
-        return gh.get(path)
+        return gh.get(path, run_epoch=run_epoch)
     except GitHubError as e:
         status = f" (HTTP {e.http_status})" if e.http_status else ""
         raise ReviewPreflightError(f"GitHub snapshot check unavailable{status}") from e
@@ -640,7 +639,7 @@ def _post_review_with_fallbacks(gh: GitHub, event: dict, act: dict, err: GitHubE
     if new_payload == act["payload"]:
         raise err
     guard.check_github_call(slug, act["path"], new_payload)
-    _require_current_pr(gh, event)
+    _require_current_pr(gh, event, run_epoch=run_epoch)
     assert_live(run_epoch, act["what"])
     result = gh.post(act["path"], new_payload, run_epoch=run_epoch)
     act["payload"] = new_payload
@@ -705,7 +704,7 @@ def _publish(event: dict, res: dict, gh: GitHub | None, live: bool | None, run_e
         try:
             assert_live(run_epoch, a["what"])
             if live and event["type"] == "pull_request":
-                _require_current_pr(gh, event)
+                _require_current_pr(gh, event, run_epoch=run_epoch)
                 assert_live(run_epoch, a["what"])
             if a["do"] == "push":
                 guard.check_branch(a["branch"])

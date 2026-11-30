@@ -80,6 +80,7 @@ def test_heldout_runs_all_9_trials_without_leaking_marking_key(tmp_path):
     assert all(r["false_blocking_verdict"] is False for r in rows)
 
     md_text = md_path.read_text(encoding="utf-8")
+    assert "**Summary (9 trials):**" in md_text and "Precision=100%" in md_text and "Recall=100%" in md_text
     table_rows = [l for l in md_text.splitlines() if l.startswith("| ") and not l.startswith(("| Case", "|---"))]
     assert len(table_rows) == 9
 
@@ -127,3 +128,12 @@ def test_heldout_general_summary_and_off_diff_keyword_do_not_match():
     assert row["matched_defects"] == 0 and row["unmatched_findings"] == 1
     incomplete = heldout.grade_trial("shipping-docs", 1, {}, {"run_id": "r4", "outcome": "backend_error"}, {}, 1.0, "")
     assert not incomplete["verdict_ok"] and not incomplete["false_blocking_verdict"]
+
+
+def test_summarize_metrics_handles_zero_divisions():
+    empty = heldout.summarize_metrics([])
+    assert empty["precision"] == 1.0 and empty["recall"] == 1.0 and empty["false_blocking_rate"] == 0.0
+    only_fn = heldout.summarize_metrics([
+        {"matched_defects": 0, "unmatched_findings": 0, "missed_defects": 1, "expected_defects": 1, "verdict_ok": False}
+    ])
+    assert only_fn["precision"] == 0.0 and only_fn["recall"] == 0.0

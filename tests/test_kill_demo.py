@@ -8,8 +8,13 @@ from prowl import killbench, trace
 
 
 def test_kill_demo_has_zero_mock_imports_and_matches_receipt_schema(tmp_path):
+    import inspect
+    from prowl import kill_demo
+
     hits = [str(p) for p in pathlib.Path("prowl").rglob("*.py") if "unittest.mock" in p.read_text(encoding="utf-8")]
     assert not hits, f"Mock imports in production code: {hits}"
+    hook_src = inspect.getsource(kill_demo._install_pre_commit_hook)
+    assert "STOP" not in hook_src and "stop_file" not in hook_src, "kill_demo pre-commit hook must be non-cooperative"
 
     proc = subprocess.run([sys.executable, "-m", "prowl", "demo-kill", "--evidence-dir", str(tmp_path)],
                           capture_output=True, text=True, timeout=60)
@@ -25,7 +30,7 @@ def test_kill_demo_has_zero_mock_imports_and_matches_receipt_schema(tmp_path):
     assert receipt["github_writes"] == 0
     assert receipt["drafts_written"] == 0
     assert receipt["epochs"]["start"] < receipt["epochs"]["stop"] < receipt["epochs"]["resume"]
-    assert isinstance(receipt["stopped_after_ms"], int) and receipt["stopped_after_ms"] >= 0
+    assert isinstance(receipt["stopped_after_ms"], int) and 0 <= receipt["stopped_after_ms"] < 2000
     output = tmp_path / receipt["run_id"]
     assert json.loads((output / "receipt.json").read_text(encoding="utf-8")) == receipt
     snapshot = (output / "trace.jsonl").read_text(encoding="utf-8")

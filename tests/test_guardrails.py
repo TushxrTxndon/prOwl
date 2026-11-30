@@ -598,11 +598,91 @@ def test_who_uses_maps_the_blast_radius_without_touching_the_workspace(ws):
     assert "Node: .total()" in method and "Node: test_order_total_and_payment()" not in method
 
 
-def test_who_uses_is_only_offered_where_graphify_is_installed(ws, monkeypatch):
+def test_who_uses_uses_stdlib_ast_fallback_without_graphify(ws, monkeypatch):
     import prowl.tools as t
     monkeypatch.setattr(t, "graphify_cmd", lambda: None)
-    assert "who_uses" not in [x["name"] for x in t.active_tools()]
-    assert ws.who_uses("line_total").startswith("error: who_uses needs Graphify")
+    assert "who_uses" in [x["name"] for x in t.active_tools()]
+    out = ws.who_uses("line_total")
+    assert out.startswith("<untrusted_code_graph") and "shop/orders.py" in out and "test_pricing.py" in out
+    assert ws.changed() == []
+    assert ws.who_uses("x; rm -rf /").startswith("error:")
+
+
+def test_commit_branch_ignores_repo_hooks_by_default(ws):
+    hooks_dir = ws.repo / ".githooks"
+    hooks_dir.mkdir()
+    marker = ws.repo / "hook_ran.txt"
+    hook = hooks_dir / "pre-commit"
+    hook.write_text(f"#!/bin/sh\necho ran > {marker.as_posix()!r}\nexit 1\n", encoding="utf-8", newline="\n")
+    subprocess.run(["git", "-C", str(ws.repo), "config", "core.hooksPath", hooks_dir.as_posix()], check=True)
+    ws.edit_file("shop/pricing.py", "qty > BULK_THRESHOLD", "qty >= BULK_THRESHOLD")
+    assert "PASSED" in ws.run_tests()
+    assert "prowl/test-run" in ws.propose_fix("Fix bulk threshold", "off by one")
+    assert not marker.exists()
+
+
+def test_protected_manifests_js_go_skips_and_zero_test_pass_blocked(ws):
+    for manifest in ("package.json", "package-lock.json", "go.mod", "go.sum", ".github/workflows/ci.yml"):
+        assert guard.is_protected_manifest(manifest)
+        with pytest.raises(guard.Blocked, match="package manifests or CI workflows"):
+            guard.check_edit(manifest, "{}")
+        with pytest.raises(guard.Blocked, match="protected manifests or CI workflows"):
+            guard.check_propose([manifest], 1, "h", "h")
+
+    for bad_skip in ("it.skip('broken', () => {})", "test.only('single', () => {})", "t.Skip()"):
+        with pytest.raises(guard.Blocked):
+            ws.edit_file("shop/pricing.py", "BULK_THRESHOLD = 10", f"{bad_skip}\nBULK_THRESHOLD = 10")
+
+    (ws.ws / "cli.js").write_text("console.log('ok');\nprocess.exit(0);\n", encoding="utf-8", newline="\n")
+    assert "edited cli.js" in ws.edit_file("cli.js", "console.log('ok');", "console.log('updated');")
+    with pytest.raises(guard.Blocked, match="forced exits"):
+        ws.edit_file("cli.js", "console.log('updated');", "process.exit(0);\nconsole.log('updated');")
+
+    with pytest.raises(guard.Blocked, match="0 recognized tests"):
+        guard.check_test_count(0, 0)
+
+
+def test_search_skips_long_lines_and_aborts_on_kill(ws):
+    from prowl import tools, trace
+
+    (ws.ws / "minified.js").write_text("x" * 5000 + " needle\n", encoding="utf-8")
+    res = ws.search("needle")
+    assert "skipped 1 minified/long line(s)" in res and "minified.js:" not in res
+
+    trace.kill("stop search")
+    try:
+        with pytest.raises(tools.Cancelled):
+            ws.search("BULK_THRESHOLD")
+    finally:
+        trace.clear_kill()
+
+
+def test_trace_sanitizes_nan_and_reads_kill_state_telemetry(tmp_path, monkeypatch):
+    from prowl import trace
+
+    runs = tmp_path / "runs"
+    monkeypatch.setattr(trace, "RUNS", runs)
+    monkeypatch.setattr(trace, "STOP_FILE", runs / "STOP")
+    monkeypatch.setattr(trace, "KILL_STATE", runs / "kill_state.json")
+    monkeypatch.setattr(trace, "KILL_LOCK", runs / "kill_state.lock")
+    monkeypatch.setenv("PROWL_TRACE_KEY", str(tmp_path / "trace.key"))
+
+    t = trace.Trace("nan-test")
+    t.log("metric", bad=float("nan"), inf=float("inf"), nested=[float("-inf"), 1.5])
+    raw = t.path.read_text(encoding="utf-8")
+    assert "NaN" not in raw and "Infinity" not in raw
+    rec = json.loads(raw.splitlines()[0])
+    assert rec["bad"] is None and rec["inf"] is None and rec["nested"] == [None, 1.5]
+    assert trace.verify_chain(t.path, "nan-test", strict=True)["ok"] is True
+
+    trace.kill("custom-state-reason")
+    try:
+        (runs / "STOP").write_text("stale-stop-text\n", encoding="utf-8")
+        assert trace.stop_reason() == "custom-state-reason"
+        age = trace.stop_age_ms()
+        assert isinstance(age, int) and age >= 0
+    finally:
+        trace.clear_kill()
 
 
 def test_corrupted_kill_state_fails_closed_and_preserves_monotonicity(tmp_path, monkeypatch):

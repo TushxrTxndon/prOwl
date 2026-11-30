@@ -173,15 +173,19 @@ def handle(event: dict, backend=None, retry: bool = True, save_publication=None,
                 acts = github.publish(event, publication, run_epoch=run_epoch)
                 entry["github"] = [a.get("status") for a in acts]
             except Cancelled as e:
-                Trace(res["run_id"]).log("cancelled", tool="github_publish", reason=str(e))
+                Trace(res["run_id"]).log("cancelled", tool="github_publish", reason=str(e), code=e.code)
+                res["outcome"] = "killed"
+                entry["outcome"] = "killed"
+                entry["publish_cancelled"] = True
             except Exception as e:  # posting results must never take the watcher down
                 Trace(res["run_id"]).log("github_publish", what="publish", status=f"failed: {type(e).__name__}: {e}"[:300])
-        try:
-            _notify_webhook(event, {**res, **entry})
-        except guard.Blocked as e:
-            Trace(res["run_id"]).log("guard_block", tool="notify_webhook", reason=str(e))
-        except Exception as e:
-            Trace(res["run_id"]).log("webhook_error", error=f"{type(e).__name__}: {e}"[:300])
+        if res["outcome"] != "killed" and is_live(run_epoch):
+            try:
+                _notify_webhook(event, {**res, **entry})
+            except guard.Blocked as e:
+                Trace(res["run_id"]).log("guard_block", tool="notify_webhook", reason=str(e))
+            except Exception as e:
+                Trace(res["run_id"]).log("webhook_error", error=f"{type(e).__name__}: {e}"[:300])
     memory.digest()
     return {**res, **entry}
 
@@ -282,7 +286,8 @@ def watch(repos: list[str], port: int | None, poll_s: float = 5.0, github_slugs:
                     res = handle_claimed_event(event, checkpoint)
                     if claimed.exists():
                         claimed.replace(path if res.get("outcome") == "killed" else done / claimed.name)
-                    checkpoint.unlink(missing_ok=True)
+                    if not res.get("publish_cancelled"):
+                        checkpoint.unlink(missing_ok=True)
                     print(json.dumps({k: res.get(k) for k in ("run_id", "outcome", "cost_usd", "branch", "verified")}), flush=True)
                     if res.get("fatal_backend"):
                         print(f"backend unusable ({res.get('error')}). Event re-queued; fix .env and start watch again.", flush=True)

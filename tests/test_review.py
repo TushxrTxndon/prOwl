@@ -184,3 +184,17 @@ def test_anchor_handles_crlf_unnormalized_paths_and_unanchored_source_lines(tmp_
     assert saved[1]["path"] == "shop/untouched.py" and saved[1]["anchored"] is False
     assert saved[1]["source_line"] == "    return 1"
     assert saved[2]["side"] == "LEFT" and saved[2]["source_line"] == "    return True" and saved[2]["anchored"] is True
+
+
+def test_who_uses_ast_fallback_finds_callers_and_imports_without_graphify(tmp_path, monkeypatch):
+    monkeypatch.setattr(tools, "graphify_cmd", lambda: None)
+    repo = tmp_path / "ast_repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "pkg" / "stock.py").write_text("def decrement(n):\n    return n - 1\n", encoding="utf-8")
+    (repo / "pkg" / "checkout.py").write_text("from pkg.stock import decrement\n\ndef run():\n    return decrement(2)\n", encoding="utf-8")
+    ws = tools.Workspace(repo, tmp_path / "run", "ast-who-uses")
+    out = ws.who_uses("decrement")
+    assert out.startswith("<untrusted_code_graph")
+    assert "pkg/stock.py:1 (definition)" in out
+    assert "pkg/checkout.py:1 (import)" in out
+    assert "pkg/checkout.py:4 (call)" in out

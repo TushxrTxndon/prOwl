@@ -487,3 +487,62 @@ def test_post_with_retry_closes_tcp_socket_on_kill(tmp_path):
         trace.clear_kill()
         server.shutdown()
         server.server_close()
+
+
+def test_cancelled_publish_preserves_checkpoint_and_skips_webhook(repo, tmp_path, monkeypatch):
+    from prowl import github
+
+    ci = next(e for e in poll(repo, tmp_path) if e["type"] == "ci_failure")
+    ci["github"] = {"slug": "acme/shop", "default_branch": "main"}
+
+    monkeypatch.setattr(daemon, "INBOX", tmp_path / "inbox")
+    monkeypatch.setattr(daemon, "IN_PROGRESS", tmp_path / "inbox" / "in_progress")
+    daemon.INBOX.mkdir(parents=True)
+    (daemon.INBOX / "in_progress").mkdir()
+    (daemon.INBOX / "done").mkdir()
+    checkpoint = daemon.INBOX / "publication" / "ev.json"
+    checkpoint.parent.mkdir(parents=True)
+
+    webhooks = []
+    monkeypatch.setattr(daemon, "_notify_webhook", lambda *a, **kw: webhooks.append(a))
+
+    def cancel_publish(event, res, **kw):
+        raise trace.Cancelled("killed mid-publish", code="KILLED")
+
+    monkeypatch.setattr(github, "publish", cancel_publish)
+    monkeypatch.setattr(daemon.agent, "run", lambda ev, backend=None, **kw: {
+        "run_id": "20261130-000001-canc-fix", "outcome": "fix_proposed", "cost_usd": 0.01,
+        "steps": 1, "branch": None, "run_epoch": trace.epoch(),
+        "retryable": False, "fatal_backend": False, "error": None,
+    })
+
+    res = daemon.handle_claimed_event(ci, checkpoint)
+    assert res["outcome"] == "killed" and res.get("publish_cancelled") is True
+    assert not webhooks
+    assert checkpoint.exists()
+
+    recovered = []
+    monkeypatch.setattr(github, "publish", lambda ev, r, **kw: recovered.append(kw.get("live")) or [{"status": "dry-run"}])
+    monkeypatch.setattr(daemon.agent, "run", lambda *a, **kw: pytest.fail("recovery must not re-run agent"))
+    res2 = daemon.handle_claimed_event(ci, checkpoint)
+    assert recovered == [False] and res2["github"] == ["dry-run"]
+
+
+def test_detect_runner_label_for_python_node_go(tmp_path):
+    from prowl.tools import detect_runner_label
+
+    py_dir = tmp_path / "py"
+    py_dir.mkdir()
+    (py_dir / "requirements.txt").write_text("pytest\n", encoding="utf-8")
+    assert detect_runner_label(py_dir) == "python -m pytest -q"
+
+    node_dir = tmp_path / "node"
+    node_dir.mkdir()
+    (node_dir / "package.json").write_text('{"name":"a"}', encoding="utf-8")
+    (node_dir / "package-lock.json").write_text("{}", encoding="utf-8")
+    assert detect_runner_label(node_dir) == "npm test"
+
+    go_dir = tmp_path / "go"
+    go_dir.mkdir()
+    (go_dir / "go.mod").write_text("module x\n", encoding="utf-8")
+    assert detect_runner_label(go_dir) == "go test -v ./..."

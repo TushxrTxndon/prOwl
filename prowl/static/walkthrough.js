@@ -493,7 +493,8 @@ function renderCase() {
   $("receipts").innerHTML = links; $("receipts").hidden = !links;
   const facts = [["Type", TYPE[sum.type] || sum.type], ["Repository", (b.ev.github && b.ev.github.slug) || sum.repo], ["Started", hhmm(sum.started)],
     ["Took", run ? dur(run) : "under a second"], ["Steps", (b.end && b.end.steps) || last.step || 0], ["Cost", money((b.end && b.end.total_cost_usd) || last.cost_usd || 0)],
-    ["Model", [sum.backend, sum.model && `(${sum.model})`].filter(Boolean).join(" ")]];
+    ["Model", [sum.backend, sum.model && `(${sum.model})`].filter(Boolean).join(" ")],
+    ...(sum.backend === "replay" ? [["Mode", "Replay (recorded decisions)"]] : [])];
   $("facts").innerHTML = facts.filter(f => f[1] !== "" && f[1] != null).map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("");
   $("replay").textContent = replay ? "Stop the replay" : "Replay this run";
   $("replay").classList.toggle("on", !!replay);
