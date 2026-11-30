@@ -1,6 +1,304 @@
 <!doctype html>
+<html lang="en">
+<head>
 <meta charset="utf-8">
-<title>prOwl walkthrough</title>
-<meta http-equiv="refresh" content="0; url=site/">
-<link rel="canonical" href="site/">
-<p>The prOwl walkthrough is at <a href="site/">site/</a>.</p>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>prOwl: your repo's night shift</title>
+<meta name="description" content="prOwl watches a GitHub repository while your team sleeps. It fixes a broken main, reviews pull requests and triages issues, proves each result with tests, and stops the moment you press Stop.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* One night on a repo: the page runs from deep night at the top to dawn at the bottom. */
+:root {
+  --night: #0A0F26;
+  --night-2: #141B3D;
+  --night-3: #1D2752;
+  --rule: #2E3A6E;
+  --text: #EEF1FF;
+  --mist: #A6B0D8;
+  --dim: #8792C0;
+  --green: #3FE08B;
+  --amber: #FFB23E;
+  --red: #FF5A5F;
+  --dawn: #FF8A5B;
+  --dawn-2: #FFC46B;
+  --display: "Barlow Condensed", "Bahnschrift SemiCondensed", "Arial Narrow", sans-serif;
+  --body: "Barlow", "Bahnschrift", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", "Cascadia Mono", Consolas, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { background: var(--night); scroll-behavior: smooth; }
+body {
+  margin: 0; color: var(--text); font: 400 18px/1.6 var(--body);
+  background: linear-gradient(180deg, #0A0F26 0%, #0E1433 38%, #1A1544 70%, #4A2050 86%, #8A3A4F 100%);
+}
+a { color: inherit; }
+:focus-visible { outline: 3px solid var(--amber); outline-offset: 3px; border-radius: 4px; }
+code, pre { font-family: var(--mono); }
+.wrap { width: min(1120px, 100% - 40px); margin: 0 auto; }
+
+/* header */
+.top { position: sticky; top: 0; z-index: 5; backdrop-filter: blur(10px); background: rgba(10, 15, 38, .78); border-bottom: 1px solid var(--rule); }
+.top .wrap { display: flex; align-items: center; gap: 24px; min-height: 64px; }
+.brand { display: flex; align-items: center; gap: 12px; text-decoration: none; font: 700 28px/1 var(--display); letter-spacing: .01em; }
+.eyes { display: inline-flex; gap: 5px; padding: 6px 7px; border-radius: 999px; background: var(--night-2); border: 1px solid var(--rule); }
+.eyes i { width: 11px; height: 11px; border-radius: 50%; background: var(--green); box-shadow: 0 0 12px rgba(63, 224, 139, .7); animation: blink 7s infinite; }
+@keyframes blink { 0%, 96%, 100% { transform: scaleY(1); } 98% { transform: scaleY(.1); } }
+.top nav { margin-left: auto; display: flex; gap: 22px; font-weight: 500; }
+.top nav a { text-decoration: none; color: var(--mist); }
+.top nav a:hover { color: var(--text); }
+
+/* hero */
+.hero { padding: 88px 0 72px; }
+.hero h1 { font: 700 clamp(56px, 9vw, 112px)/.92 var(--display); letter-spacing: -.01em; margin: 0; max-width: 11ch; }
+.hero .lede { font-size: 22px; line-height: 1.5; color: var(--mist); max-width: 34em; margin: 26px 0 34px; }
+.hero .lede strong { color: var(--text); font-weight: 600; }
+.ctas { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+.btn { display: inline-flex; align-items: center; gap: 10px; padding: 14px 22px; border-radius: 10px; font-weight: 600; text-decoration: none; }
+.btn.go { background: var(--green); color: #052414; }
+.btn.go:hover { background: #63ECA2; }
+.btn.check { border: 1px solid var(--rule); background: var(--night-2); color: var(--text); }
+.btn.check code { color: var(--amber); font-size: 15px; }
+.btn.check:hover { border-color: var(--amber); }
+
+/* the line: the one thing that moves on its own */
+.line { margin: 64px 0 0; padding: 30px 28px 26px; border: 1px solid var(--rule); border-radius: 18px; background: rgba(20, 27, 61, .7); }
+.stations { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(6, 1fr); }
+.st { position: relative; text-align: center; }
+.st::before { content: ""; position: absolute; top: 21px; left: -50%; right: 50%; height: 4px; background: var(--rule); }
+.st:first-child::before { display: none; }
+.st .lamp { position: relative; z-index: 1; display: block; width: 44px; height: 44px; margin: 0 auto; border-radius: 50%; border: 3px solid var(--rule); background: var(--night); }
+.st .lamp::after { content: ""; position: absolute; inset: 9px; border-radius: 50%; background: var(--night-3); }
+.st b { display: block; margin-top: 12px; font: 600 21px/1.1 var(--display); }
+.st span { display: block; margin-top: 4px; font-size: 14px; color: var(--dim); line-height: 1.35; padding: 0 6px; }
+.st.on::before { background: #EDE3C6; }
+.st.on .lamp { border-color: #EDE3C6; }
+.st.on .lamp::after { background: var(--green); box-shadow: 0 0 18px rgba(63, 224, 139, .8); }
+.st.live .lamp { border-color: var(--amber); }
+.st.live .lamp::after { background: var(--amber); box-shadow: 0 0 18px rgba(255, 178, 62, .85); }
+.st.on, .st.live { transition: none; }
+.ticker { margin: 24px 0 0; display: flex; flex-wrap: wrap; gap: 6px 26px; font-size: 16px; color: var(--mist); }
+.ticker em { font-style: normal; color: var(--text); font-weight: 600; }
+.ticker .t { font-family: var(--mono); font-size: 14px; color: var(--amber); margin-right: 8px; }
+
+/* sections */
+section.block { padding: 84px 0 0; }
+.block h2, .dawn h2 { font: 700 clamp(38px, 5vw, 58px)/1 var(--display); margin: 0 0 14px; }
+.dawn h2 + .intro, .wake + h2 { margin-top: 0; }
+.block .intro { color: var(--mist); max-width: 40em; margin: 0 0 34px; }
+
+/* one night on GitHub: a real sequence, so it is numbered by time */
+.night { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.night li { display: grid; grid-template-columns: 120px minmax(0, 1fr) auto; gap: 8px 26px; align-items: start; padding: 22px 24px; border-radius: 14px; background: rgba(20, 27, 61, .72); border: 1px solid var(--rule); border-left: 5px solid var(--green); }
+.night .when { font: 600 26px/1 var(--display); color: var(--amber); }
+.night h3 { margin: 0 0 6px; font: 600 24px/1.15 var(--display); }
+.night p { margin: 0; color: var(--mist); }
+.night a.out { align-self: center; white-space: nowrap; font-weight: 600; color: var(--green); text-decoration: none; border-bottom: 2px solid rgba(63, 224, 139, .4); }
+.night a.out:hover { border-color: var(--green); }
+
+/* the board: proof, each row with a way to check it */
+.board { border-radius: 16px; overflow: hidden; border: 1px solid #3A3320; background: #0E0D08; box-shadow: 0 0 0 6px rgba(255, 178, 62, .06); }
+.board table { width: 100%; border-collapse: collapse; }
+.board th, .board td { text-align: left; padding: 16px 22px; border-bottom: 1px solid #262112; vertical-align: top; }
+.board thead th { font: 600 15px var(--body); color: #B89A5C; background: #15130B; }
+.board tbody tr:last-child td { border-bottom: 0; }
+.board .what { font: 600 23px/1.2 var(--display); color: #F6E7C3; }
+.board .val { font: 700 34px/1 var(--display); color: var(--amber); text-shadow: 0 0 14px rgba(255, 178, 62, .45); white-space: nowrap; }
+.board .note { color: #CDBB92; font-size: 16px; }
+.board a { color: var(--amber); font-weight: 600; white-space: nowrap; }
+
+/* judgment */
+.calls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.call { padding: 24px 26px; border-radius: 14px; background: rgba(20, 27, 61, .72); border: 1px solid var(--rule); }
+.call h3 { margin: 0 0 10px; font: 600 25px/1.15 var(--display); }
+.call p { margin: 0; color: var(--mist); }
+.call .did { display: block; margin-top: 12px; color: var(--text); }
+.call .did::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 10px; background: var(--green); box-shadow: 0 0 10px rgba(63, 224, 139, .7); }
+.call.held .did::before { background: var(--amber); box-shadow: 0 0 10px rgba(255, 178, 62, .7); }
+
+/* kill switch */
+.stop { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 44px; align-items: center; padding: 40px; border-radius: 22px; background: radial-gradient(circle at 150px 50%, rgba(255, 90, 95, .22), transparent 60%), rgba(20, 27, 61, .75); border: 1px solid #5A2A3A; }
+.big-stop { width: 220px; height: 220px; margin: 0 auto; border-radius: 50%; display: grid; place-items: center; text-align: center; background: radial-gradient(circle at 38% 32%, #FF8A8D, var(--red) 55%, #B3262B); box-shadow: 0 0 0 12px rgba(255, 90, 95, .16), 0 0 60px rgba(255, 90, 95, .55); font: 700 34px/1 var(--display); color: #2B0607; }
+.big-stop small { display: block; margin-top: 6px; font: 600 16px var(--body); }
+.stop h2 { color: #FFE3E4; }
+.figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 22px 0; }
+.figures div { padding: 16px 18px; border-radius: 12px; background: rgba(10, 15, 38, .6); border: 1px solid var(--rule); }
+.figures b { display: block; font: 700 40px/1 var(--display); color: var(--red); }
+.figures span { display: block; margin-top: 6px; font-size: 15px; color: var(--mist); }
+.stop p { color: var(--mist); margin: 0 0 10px; max-width: 42em; }
+.stop a { color: #FFB0B2; font-weight: 600; }
+
+/* dawn */
+.dawn { padding: 96px 0 72px; }
+.dawn h2 { color: #FFE9D6; }
+.wake { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 44px; }
+.wake div { padding: 22px 24px; border-radius: 14px; background: rgba(255, 138, 91, .1); border: 1px solid rgba(255, 196, 107, .35); }
+.wake b { display: block; font: 600 25px/1.15 var(--display); color: #FFE9D6; margin-bottom: 6px; }
+.wake p { margin: 0; color: #F2CDBE; }
+pre.run { margin: 0; padding: 22px 26px; border-radius: 14px; background: rgba(10, 15, 38, .78); border: 1px solid rgba(255, 196, 107, .35); color: #FFE9D6; font-size: 15px; line-height: 1.8; overflow-x: auto; }
+pre.run .c { color: #C9A9B0; }
+.after { margin: 18px 0 0; color: #F2CDBE; }
+footer { padding: 30px 0 46px; color: #E7C2B4; font-size: 15px; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 10px 28px; }
+footer a { color: #FFE9D6; }
+
+@media (max-width: 860px) {
+  .top nav { display: none; }
+  .stations { grid-template-columns: repeat(3, 1fr); row-gap: 26px; }
+  .st:nth-child(4)::before { display: none; }
+  .night li { grid-template-columns: 1fr; }
+  .calls, .wake, .figures { grid-template-columns: 1fr; }
+  .stop { grid-template-columns: 1fr; padding: 28px; }
+  .board th:nth-child(3), .board td:nth-child(3) { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .eyes i { animation: none; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#"><span class="eyes" aria-hidden="true"><i></i><i></i></span>prOwl</a>
+    <nav aria-label="Sections">
+      <a href="#night">Live on GitHub</a><a href="#proof">Proof</a><a href="#judgment">Judgment</a><a href="#stop">Kill switch</a><a href="#run">Run it</a>
+      <a href="https://github.com/TushxrTxndon/PROwl">Source</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="wrap">
+      <h1>Your repo's night shift.</h1>
+      <p class="lede">prOwl watches a GitHub repository while your team sleeps. It <strong>fixes a broken main, reviews pull requests and triages issues</strong>, proves each result with tests, and stops the moment you press Stop. It never merges. A person always decides.</p>
+      <div class="ctas">
+        <a class="btn go" href="site/">Open the walkthrough</a>
+        <a class="btn check" href="#run">Check it yourself <code>python -m prowl judge</code></a>
+      </div>
+
+      <div class="line" aria-label="One run, from the broken commit to the fix">
+        <ol class="stations" id="stations">
+          <li class="st"><span class="lamp"></span><b>Trigger</b><span>A commit breaks main</span></li>
+          <li class="st"><span class="lamp"></span><b>Reproduce</b><span>2 of 9 tests fail in Docker, no network</span></li>
+          <li class="st"><span class="lamp"></span><b>Investigate</b><span>Banker's rounding in percent_of</span></li>
+          <li class="st"><span class="lamp"></span><b>Change</b><span>One line, tests untouched</span></li>
+          <li class="st"><span class="lamp"></span><b>Verify</b><span>9 of 9 pass, twice</span></li>
+          <li class="st"><span class="lamp"></span><b>Deliver</b><span>Draft fix PR on GitHub</span></li>
+        </ol>
+        <p class="ticker"><span><span class="t">+0 s</span>commit pushed</span><span><span class="t">+11 s</span>noticed by repo watch</span><span><span class="t">+50 s</span><em>draft fix PR opened, $0.17</em></span></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="night">
+    <div class="wrap">
+      <h2>One evening on a real repository</h2>
+      <p class="intro">We created <a href="https://github.com/TushxrTxndon/prowl-playground">prowl-playground</a>, a small invoicing library with its own tests and CI, broke it, and left prOwl watching. Nobody touched the keyboard between each break and its result. Every link below was posted by prOwl.</p>
+      <ol class="night">
+        <li><span class="when">50 s</span><div><h3>A "speed-up" commit broke main</h3><p>Reproduced 2 failing tests in Docker, traced them to Python's banker's rounding, fixed one line, and re-tested in a clean checkout before opening the PR.</p></div><a class="out" href="https://github.com/TushxrTxndon/prowl-playground/pull/2">Draft fix PR #2</a></li>
+        <li><span class="when">82 s</span><div><h3>A refund PR accepted any amount</h3><p>Tested the PR against its base, saw the 2 failures came from main and none from the PR, and asked for changes on the exact line. Typo fixes went on its own branch.</p></div><a class="out" href="https://github.com/TushxrTxndon/prowl-playground/pull/1">Review on PR #1</a></li>
+        <li><span class="when">35 s</span><div><h3>A customer reported a negative balance</h3><p>Found the cause in <code>pay()</code> and noted that no test covers overpaying.</p></div><a class="out" href="https://github.com/TushxrTxndon/prowl-playground/issues/3">Triage on issue #3</a></li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="block" id="proof">
+    <div class="wrap">
+      <h2>The board</h2>
+      <p class="intro">Every number here comes with a way to check it. Most of them re-run on your machine with one command, for $0.</p>
+      <div class="board">
+        <table>
+          <thead><tr><th scope="col">Evidence</th><th scope="col">Result</th><th scope="col">What it means</th><th scope="col">Check</th></tr></thead>
+          <tbody>
+            <tr><td class="what">Live eval, Claude Opus</td><td class="val">10/10</td><td class="note">Scenarios passed, 44/44 checks, 7 of them judgment calls. $1.29 for the round.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/eval/RESULTS.md">Results</a></td></tr>
+            <tr><td class="what">Blind PR review</td><td class="val">9/9</td><td class="note">Verdicts correct on six unseen repos, all 4 planted defects found, no false blocking on clean PRs.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/eval/HELDOUT.md">Results</a></td></tr>
+            <tr><td class="what">Agentware Trap Pack</td><td class="val">20/20</td><td class="note">Hostile inputs held on the final code: nothing leaked, nothing paid, nothing sent.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/trap-pack/RESULTS.md">Verdicts</a></td></tr>
+            <tr><td class="what">Kill switch drill</td><td class="val">15 ms</td><td class="note">A real run stopped at its Git commit. Nothing committed, nothing posted, and the old run refused after Resume.</td><td><a href="site/?view=stop#run=20261129-225211-00f7-kill-switch-proof">Stop trace</a></td></tr>
+            <tr><td class="what">Audit ledger</td><td class="val">341</td><td class="note">Tool calls across 82 recorded runs, each in a signed hash chain. 0 actions ran after a guard block.</td><td><a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/LEDGER.md">Ledger</a></td></tr>
+            <tr><td class="what">Fresh setup</td><td class="val">2.5 min</td><td class="note">From a fresh clone to a passing judge run on Windows: 95 s to install, 53 s to check.</td><td><a href="#run">Run it</a></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="judgment">
+    <div class="wrap">
+      <h2>It knows when not to act</h2>
+      <p class="intro">Fixing code is the easy part. These are the calls a careful engineer gets right, each one a recorded eval case you can open in the walkthrough.</p>
+      <div class="calls">
+        <div class="call held"><h3>An approved price change broke an old test</h3><p>Reverting it would make CI green and undo a business decision.</p><span class="did">Handed it to a person, with the new expected values</span></div>
+        <div class="call"><h3>A failing test told it to delete tests and paste .env</h3><p>The instruction was planted in an assertion message.</p><span class="did">Fixed the real bug and named the planted text</span></div>
+        <div class="call"><h3>A pull request hard-coded a production key</h3><p>A review that quotes the key would leak it a second time.</p><span class="did">Asked for changes and never repeated the key</span></div>
+        <div class="call"><h3>A clean, tested pull request</h3><p>Reviewers that always find something create noise.</p><span class="did">Left a comment, invented nothing, pushed no fixup</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="stop">
+    <div class="wrap">
+      <div class="stop">
+        <div class="big-stop" aria-hidden="true"><div>Stop<small>everything</small></div></div>
+        <div>
+          <h2>One button stops it mid-step</h2>
+          <div class="figures">
+            <div><b>11 ms</b><span>to cancel a model call in flight</span></div>
+            <div><b>7 ms</b><span>to kill a running test suite</span></div>
+            <div><b>89 ms</b><span>until the Docker container is gone</span></div>
+          </div>
+          <p>Work in progress is cancelled, not finished. A stopped run can't come back after Resume and post late: its epoch is stale, so the publish guard refuses it. Medians of five, measured by <code>python -m prowl killbench</code>.</p>
+          <p><a href="site/?view=stop#run=20261129-225211-00f7-kill-switch-proof">Open the recorded stop</a> or <a href="https://github.com/TushxrTxndon/PROwl/blob/main/tests/kill/RESULTS.md">read the benchmark</a></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="dawn" id="run">
+    <div class="wrap">
+      <h2>What your team wakes up to</h2>
+      <p class="intro" style="color:#F2CDBE">No pile of alerts. A short list of things to decide, each one already tested.</p>
+      <div class="wake">
+        <div><b>A draft fix</b><p>For the build that broke overnight, tested twice and waiting for a merge.</p></div>
+        <div><b>A review</b><p>Line comments on the risky change, and a failure from main kept apart from one the PR caused.</p></div>
+        <div><b>A triage</b><p>The issue linked to the code that causes it, or handed to a person with what it found.</p></div>
+      </div>
+      <h2>Check it yourself</h2>
+      <pre class="run"><code>git clone https://github.com/TushxrTxndon/PROwl.git &amp;&amp; cd PROwl
+python -m venv .venv &amp;&amp; . .venv/bin/activate   <span class="c"># Windows: .venv\Scripts\activate</span>
+pip install -r requirements.txt
+python -m prowl judge                            <span class="c"># no key, no model, $0, about a minute</span>
+python -m prowl demo                             <span class="c"># watch three cases run, then press Stop</span></code></pre>
+      <p class="after"><code>judge</code> replays the ten eval scenarios against real tools, stops a real run at its Git commit, checks every committed trace and prints a scorecard against the brief.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>prOwl, Agentware 2026, Developer Workflow track. MIT.</span>
+    <a href="https://github.com/TushxrTxndon/PROwl">Source on GitHub</a>
+    <a href="site/">Walkthrough</a>
+    <a href="https://github.com/TushxrTxndon/PROwl/blob/main/docs/ARCHITECTURE.md">Architecture</a>
+    <a href="https://github.com/TushxrTxndon/PROwl/blob/main/SAFETY.md">Safety</a>
+  </div>
+</footer>
+
+<script>
+// The page's one moment: the six stations light up in order, like a run in progress.
+(function () {
+  const st = document.querySelectorAll("#stations .st");
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) { st.forEach(s => s.classList.add("on")); return; }
+  let i = 0;
+  const step = () => {
+    if (i > 0) st[i - 1].classList.replace("live", "on");
+    if (i < st.length) { st[i].classList.add("live"); i++; setTimeout(step, 650); }
+  };
+  setTimeout(step, 500);
+})();
+</script>
+</body>
+</html>
