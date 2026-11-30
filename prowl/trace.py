@@ -177,13 +177,20 @@ def kill(reason: str = "manual") -> int:
 
 
 def clear_kill() -> int:
+    new_epoch, _ = resume_kill_state()
+    return new_epoch
+
+
+def resume_kill_state() -> tuple[int, bool]:
+    """Resume under the kill lock and report whether an explicit Stop was pending."""
     stop_path, state_path, lock_path = _kill_paths()
     with _file_lock(lock_path):
         cur = _read_kill_state(state_path)
+        was_stopped = stop_path.exists() or bool(cur["killed"])
         new_epoch = int(cur["epoch"]) + 1
         _atomic_write(state_path, json.dumps({"epoch": new_epoch, "killed": False, "t": time.time()}))
         stop_path.unlink(missing_ok=True)
-        return new_epoch
+        return new_epoch, was_stopped
 
 
 def stop_reason() -> str | None:

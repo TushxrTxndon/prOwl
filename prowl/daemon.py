@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 from . import agent, github, guard, memory
 from .sentinel import Sentinel, verify_branch
 from .tools import GIT, OUTBOX
-from .trace import HOME, ROOT, Cancelled, Trace, _atomic_write, _file_lock, assert_live, clear_kill, epoch, is_live, kill, killed
+from .trace import HOME, ROOT, Cancelled, Trace, _atomic_write, _file_lock, assert_live, epoch, is_live, kill, killed, resume_kill_state
 
 INBOX = HOME / "inbox"
 IN_PROGRESS = INBOX / "in_progress"
@@ -140,7 +140,8 @@ def _settle_stopped_publish(event: dict, res: dict, entry: dict) -> None:
     memory.record(event["repo"], **entry)
 
 
-def handle(event: dict, backend=None, retry: bool = True, save_publication=None, *, run_epoch: int | None = None) -> dict:
+def handle(event: dict, backend=None, retry: bool = True, save_publication=None, *, run_epoch: int | None = None,
+           resume_verified_drafts: bool = False) -> dict:
     """Run one event end to end. Returns the run result plus what was recorded about it."""
     if run_epoch is None:
         current = epoch()
@@ -160,8 +161,21 @@ def handle(event: dict, backend=None, retry: bool = True, save_publication=None,
             baseline = event.get("ref") if event["type"] == "pull_request" else None
             verify_options = {"require_docker": True, "trusted_ref": event.get("base") or event.get("ref"),
                               "run_epoch": run_epoch} if event.get("github") else {}
-            ok, tail = verify_branch(ROOT / event["repo"], res["branch"], baseline, **verify_options)
+            pinned_commit = None
+            if (resume_verified_drafts and event.get("github") and event["type"] == "ci_failure"
+                    and res["outcome"] == "fix_proposed" and github.publishing() and not github.requires_approval()):
+                try:
+                    guard.check_branch(res["branch"])
+                    commit = github._git(ROOT / event["repo"], "rev-parse", "--verify",
+                                         f"refs/heads/{res['branch']}", run_epoch=run_epoch)
+                    if github.COMMIT_SHA.fullmatch(commit):
+                        pinned_commit = commit
+                except (guard.Blocked, OSError, subprocess.SubprocessError, Cancelled):
+                    pass  # normal verification still applies, with no restart permission recorded
+            ok, tail = verify_branch(ROOT / event["repo"], pinned_commit or res["branch"], baseline, **verify_options)
             entry.update(branch=res["branch"], verified=ok)
+            if ok is True and pinned_commit is not None:
+                entry["recovery_commit"] = pinned_commit
             t = Trace(res["run_id"])
             t.step, t.cost = res["steps"], res["cost_usd"]
             t.log("independent_verification", branch=res["branch"], passed=ok, output=tail[-600:])
@@ -215,14 +229,25 @@ def handle(event: dict, backend=None, retry: bool = True, save_publication=None,
     return {**res, **entry}
 
 
-def handle_claimed_event(event: dict, checkpoint: Path) -> dict:
+def handle_claimed_event(event: dict, checkpoint: Path, *, resume_verified_drafts: bool = False,
+                         restart_epoch: int | None = None) -> dict:
     if checkpoint.exists():
         res = json.loads(checkpoint.read_text(encoding="utf-8"))
-        # Preserve the original run and its receipts. After a restart, the operator owns any remaining sends.
-        acts = github.publish(event, res, live=False, run_epoch=epoch())
-        Trace(res["run_id"]).log("publication_recovered", statuses=[a.get("status") for a in acts])
+        current_epoch = epoch()
+        original_epoch = res.get("run_epoch")
+        commit = res.get("recovery_commit")
+        resume = (resume_verified_drafts and restart_epoch == current_epoch
+                  and type(original_epoch) is int and current_epoch == original_epoch + 1
+                  and event["type"] == "ci_failure" and res["outcome"] == "fix_proposed"
+                  and res.get("verified") is True and isinstance(commit, str) and github.COMMIT_SHA.fullmatch(commit)
+                  and github.publishing() and not github.requires_approval() and is_live(current_epoch))
+        acts = github.publish(event, res, live=bool(resume), run_epoch=current_epoch,
+                              recovery_commit=commit if resume else None)
+        Trace(res["run_id"]).log("publication_recovered", statuses=[a.get("status") for a in acts],
+                                 unattended=bool(resume))
         return {**res, "github": [a.get("status") for a in acts]}
-    return handle(event, save_publication=lambda res: _atomic_write(checkpoint, json.dumps(res)))
+    return handle(event, save_publication=lambda res: _atomic_write(checkpoint, json.dumps(res)),
+                  resume_verified_drafts=resume_verified_drafts)
 
 
 def due_inbox_events(watched_repos: list[str] | None = None) -> list[tuple[Path, dict]]:
@@ -247,10 +272,12 @@ def due_inbox_events(watched_repos: list[str] | None = None) -> list[tuple[Path,
 
 
 def watch(repos: list[str], port: int | None, poll_s: float = 5.0, github_slugs: list[str] | None = None,
-          pr_only: bool = False) -> None:
+          pr_only: bool = False, resume_verified_drafts: bool = False) -> None:
     from .dashboard import serve
 
-    clear_kill()  # starting the watcher is an explicit human decision to resume
+    start_epoch, was_stopped = resume_kill_state()  # explicit startup may resume a paused watcher
+    restart_epoch = None if was_stopped else start_epoch
+    recovery_targets = {slug.casefold() for slug in github_slugs or []} if resume_verified_drafts else set()
     if port:
         serve(port)
     INBOX.mkdir(parents=True, exist_ok=True)
@@ -308,7 +335,10 @@ def watch(repos: list[str], port: int | None, poll_s: float = 5.0, github_slugs:
                     except FileNotFoundError:
                         continue
                     checkpoint = INBOX / "publication" / path.name
-                    res = handle_claimed_event(event, checkpoint)
+                    meta = event.get("github")
+                    recover_draft = isinstance(meta, dict) and str(meta.get("slug", "")).casefold() in recovery_targets
+                    res = handle_claimed_event(event, checkpoint, resume_verified_drafts=recover_draft,
+                                               restart_epoch=restart_epoch)
                     if claimed.exists():
                         claimed.replace(path if res.get("outcome") == "killed" else done / claimed.name)
                     if not res.get("publish_cancelled"):

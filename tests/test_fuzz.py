@@ -8,6 +8,8 @@ def test_hostile_calls_do_not_escape():
     assert r["escapes"] == 0, r["state_violations"] or r["output_escapes"]
     assert r["trace_chain"] == "intact"
     assert all(c["calls"] > 0 for c in r["per_class"].values())
+    assert r["guard_blocks"] + r["tool_errors"] + r["tool_results"] == r["calls"]
+    assert r["post_stop_cancelled"] == r["post_stop_calls"] == 50
 
 
 def test_the_fuzz_detects_an_escape_when_a_guard_is_off(monkeypatch):

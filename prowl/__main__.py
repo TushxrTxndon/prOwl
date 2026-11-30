@@ -173,6 +173,8 @@ def main() -> None:
     w.add_argument("--publish", action="store_true",
                    help="post results to GitHub (reviews, draft PRs, comments); without it GitHub mode is a dry run")
     w.add_argument("--approve", action="store_true", help="stage GitHub writes for approval in the monitor")
+    w.add_argument("--resume-verified-drafts", action="store_true",
+                   help="after a crash, finish sending a verified CI repair when its commits are still current")
     w.add_argument("--port", type=int, default=8765, help="monitor port, 0 to disable")
     preview = sub.add_parser("preview", help="review one open GitHub pull request and save a local report")
     preview.add_argument("repo", metavar="OWNER/REPO")
@@ -203,7 +205,9 @@ def main() -> None:
     rb.add_argument("--only", help="re-run one case by its upstream commit prefix and merge it into the results")
     fz = sub.add_parser("fuzz", help="hostile-model fuzz: N generated attack calls through the real tool dispatcher ($0)")
     fz.add_argument("--calls", type=int, default=10_000)
-    sub.add_parser("crashtest", help="SIGKILL the watcher at the worst moments, restart it, count GitHub writes ($0, needs Docker)")
+    crash = sub.add_parser("crashtest", help="SIGKILL the watcher at the worst moments, restart it, count GitHub writes ($0, needs Docker)")
+    crash.add_argument("--resume-verified-drafts", action="store_true",
+                       help="exercise the opt-in automatic completion of verified drafts")
     rep = sub.add_parser("repeat", help="repeatability benchmark: one broken commit, N fresh live runs (calls a live model)")
     rep.add_argument("--trials", type=int, default=5)
     judge = sub.add_parser("judge", help="run the keyless replay, strict audit and Git commit stop drill in isolation")
@@ -274,6 +278,8 @@ def main() -> None:
                          f"Audit with `python -m prowl audit --strict {result['run_id']}`.")
     elif a.cmd == "watch":
         from .daemon import watch
+        if a.resume_verified_drafts and (not a.publish or a.approve or os.getenv("PROWL_GITHUB_HITL") == "1"):
+            p.error("--resume-verified-drafts requires --publish without approval mode")
         if a.approve:
             if not a.publish or not a.port:
                 raise SystemExit("--approve requires --publish and an active monitor port")
@@ -285,7 +291,8 @@ def main() -> None:
                 raise SystemExit("--publish needs a real model; offline mode only replays the recorded demo scenarios")
             os.environ["PROWL_GITHUB_PUBLISH"] = "1"
         repos = a.repo or ([DEMO_REPO] if not a.github and (ROOT / DEMO_REPO / ".git").exists() else [])
-        watch(repos, a.port or None, github_slugs=a.github, pr_only=a.pr_only)
+        watch(repos, a.port or None, github_slugs=a.github, pr_only=a.pr_only,
+              resume_verified_drafts=a.resume_verified_drafts)
     elif a.cmd == "audit":
         raise SystemExit(audit(a.run_id, a.all, strict=a.strict, expect_head=a.expect_head))
     elif a.cmd == "run":
@@ -315,7 +322,7 @@ def main() -> None:
                                                   PROWL_SANDBOX="host"))
     elif a.cmd == "crashtest":
         from .crashtest import run as crash_run
-        raise SystemExit(crash_run())
+        raise SystemExit(crash_run(resume_verified_drafts=a.resume_verified_drafts))
     elif a.cmd == "realbugs":
         if a.cases < 1 or a.rounds < 1:
             p.error("realbugs --cases and --rounds must be positive")

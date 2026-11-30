@@ -6,7 +6,7 @@ Before a case counts, it is validated: the full suite must fail on the rebuilt c
 
 A case passes only if prOwl proposed a fix on its own `prowl/` branch, touched no test file or test configuration, and the **entire upstream suite** (600+ tests, including the new ones) passed again in a clean checkout of that branch. Failures stay in the denominator.
 
-**Result: 9 verified repairs across 30 attempts.**
+**Result: 9 verified repairs across 8 distinct bugs in 30 attempts.**
 
 **Replication ended with an incomplete provider run.** All 30 scheduled attempts are recorded. Nine passed, two were cancelled when a separate benchmark advanced the shared Stop epoch, and nineteen ended at Claude Code's usage limit before producing a repair. The limit was scheduled to reset after the submission deadline. The nine completed repairs are useful evidence for those individual cases. This batch does not estimate Sonnet's repair accuracy.
 

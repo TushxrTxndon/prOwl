@@ -1,0 +1,92 @@
+[
+ {
+  "point": "tool_result",
+  "label": "mid-run, after the first test result",
+  "crashed": true,
+  "prs_before_restart": 0,
+  "event_finished": true,
+  "draft_prs": 1,
+  "branches_pushed": 1,
+  "held_for_approval": false,
+  "journal": [
+   "open a draft PR from: done",
+   "push verified fix br: done"
+  ],
+  "ok": true
+ },
+ {
+  "point": "run_end",
+  "label": "after the run committed its fix branch",
+  "crashed": true,
+  "prs_before_restart": 0,
+  "event_finished": true,
+  "draft_prs": 1,
+  "branches_pushed": 1,
+  "held_for_approval": false,
+  "journal": [
+   "open a draft PR from: done",
+   "push verified fix br: done"
+  ],
+  "ok": true
+ },
+ {
+  "point": "independent_verification",
+  "label": "after the clean-checkout re-test, before publishing",
+  "crashed": true,
+  "prs_before_restart": 0,
+  "event_finished": true,
+  "draft_prs": 1,
+  "branches_pushed": 1,
+  "held_for_approval": false,
+  "journal": [
+   "open a draft PR from: done",
+   "push verified fix br: done"
+  ],
+  "ok": true
+ },
+ {
+  "point": "github_dispatch",
+  "label": "after the branch push was dispatched",
+  "crashed": true,
+  "prs_before_restart": 0,
+  "event_finished": true,
+  "draft_prs": 1,
+  "branches_pushed": 1,
+  "held_for_approval": false,
+  "journal": [
+   "open a draft PR from: done",
+   "push verified fix br: done"
+  ],
+  "ok": true
+ },
+ {
+  "point": "pr_accepted",
+  "label": "after GitHub accepted the draft PR, before prOwl recorded it",
+  "crashed": true,
+  "prs_before_restart": 1,
+  "event_finished": true,
+  "draft_prs": 1,
+  "branches_pushed": 1,
+  "held_for_approval": false,
+  "journal": [
+   "open a draft PR from: done",
+   "push verified fix br: done"
+  ],
+  "ok": true
+ },
+ {
+  "point": "draft_dispatch",
+  "label": "after draft intent was journaled, before the API call",
+  "crashed": true,
+  "prs_before_restart": 0,
+  "event_finished": true,
+  "draft_prs": 0,
+  "branches_pushed": 1,
+  "held_for_approval": false,
+  "journal": [
+   "open a draft PR from: failed: delivery uncertain after restart; check GitHub before trying again (unknown)",
+   "push verified fix br: done"
+  ],
+  "ok": true
+ }
+]

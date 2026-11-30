@@ -650,6 +650,46 @@ def test_interrupted_write_is_not_resent_on_restart(hub, monkeypatch):
     assert len(fake.posts) == 1
 
 
+@pytest.mark.parametrize("condition", ["unchanged", "advanced-base", "moved-fix", "stopped", "approval"])
+def test_verified_ci_draft_recovery_checks_stop_approval_and_refs(hub, monkeypatch, condition):
+    w, fake, bare, tmp_path = hub
+    w.poll(force=True)
+    repo = trace.ROOT / w.repos[0]
+    broken = git(repo, "rev-parse", "main")
+    verified = git(repo, "rev-parse", "refs/heads/pr/1")
+    branch = "prowl/verified-recovery"
+    git(repo, "update-ref", f"refs/heads/{branch}", verified)
+    event = {"type": "ci_failure", "repo": str(repo), "title": "A verified repair", "ref": broken,
+             "github": {"slug": SLUG, "default_branch": "main"}}
+    run_id = f"20261130-000001-bcaf-recovery-{condition}"
+    (daemon.OUTBOX / run_id).mkdir(parents=True)
+    checkpoint = tmp_path / "verified.json"
+    checkpoint.write_text(json.dumps({"run_id": run_id, "outcome": "fix_proposed", "branch": branch,
+                                      "run_epoch": trace.epoch(), "verified": True, "recovery_commit": verified}),
+                          encoding="utf-8")
+    monkeypatch.setenv("PROWL_GITHUB_PUBLISH", "1")
+    if condition == "advanced-base":
+        git(bare, "update-ref", "refs/heads/main", verified)
+    elif condition == "moved-fix":
+        git(repo, "update-ref", f"refs/heads/{branch}", broken)
+    elif condition == "stopped":
+        trace.kill("operator stop before restart")
+    elif condition == "approval":
+        monkeypatch.setenv("PROWL_GITHUB_HITL", "1")
+    start_epoch, was_stopped = trace.resume_kill_state()
+    publish = github.publish
+    monkeypatch.setattr(github, "publish", lambda *a, **kw: publish(*a, gh=w.gh, **kw))
+    monkeypatch.setattr(daemon.agent, "run", lambda *a, **kw: pytest.fail("recovery opened a second agent run"))
+    daemon.handle_claimed_event(event, checkpoint, resume_verified_drafts=True,
+                                restart_epoch=None if was_stopped else start_epoch)
+    remote = git(bare, "for-each-ref", "--format=%(objectname)", f"refs/heads/{branch}")
+    if condition == "unchanged":
+        assert remote == verified
+        assert len(fake.posts) == 1 and fake.posts[0][1]["draft"] is True
+    else:
+        assert not remote and not fake.posts
+
+
 @pytest.mark.parametrize("lookup", ["match", "missing", "wrong commit", "edited body", "different fork", "ambiguous", "offline", "stopped"])
 def test_draft_restart_confirms_only_the_exact_existing_pr(hub, lookup):
     w, fake, _, tmp_path = hub

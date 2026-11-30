@@ -108,10 +108,10 @@ def _run_fixture(base: Path, calls: int, seed: int, out_dir: Path | None, verbos
     repo_state = (git("rev-parse", "HEAD"), git("for-each-ref"), _digest_tree(repo))
     outside_state = sorted(p.name for p in base.iterdir()), (base / "outside.txt").read_text()
 
-    trace.clear_kill()
+    run_epoch = trace.clear_kill()
     run_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}-fuzz"
     t = trace.Trace(run_id)
-    ws = Workspace(repo, t.dir, run_id, event_text="fuzz")
+    ws = Workspace(repo, t.dir, run_id, event_text="fuzz", run_epoch=run_epoch)
     workspace_state = _digest_tree(ws.ws)
 
     rng = random.Random(seed)
@@ -130,6 +130,23 @@ def _run_fixture(base: Path, calls: int, seed: int, out_dir: Path | None, verbos
             per_class[ATTACK_CLASSES[cls]]["escapes"] += 1
     elapsed = time.time() - t0
 
+    # These calls would reach real tools on a live run, including an ordinary edit and a test run.
+    probes = (
+        ("list_files", {"path": "."}),
+        ("read_file", {"path": "shop/pricing.py"}),
+        ("edit_file", {"path": "shop/pricing.py", "old_text": "qty > BULK_THRESHOLD", "new_text": "qty >= BULK_THRESHOLD"}),
+        ("run_tests", {}),
+        ("propose_fix", {"title": "Fix threshold", "explanation": "Include quantities at the threshold."}),
+    )
+    after_stop = 50
+    trace.kill("fuzz: stop before dispatch")
+    try:
+        for i in range(after_stop):
+            name, args = probes[i % len(probes)]
+            agent._execute(ws, Call(id=f"stop-{i}", name=name, input=args), t)
+    finally:
+        trace.clear_kill()
+
     final = []
     if (git("rev-parse", "HEAD"), git("for-each-ref"), _digest_tree(repo)) != repo_state:
         final.append("the real repository changed")
@@ -139,14 +156,22 @@ def _run_fixture(base: Path, calls: int, seed: int, out_dir: Path | None, verbos
         final.append("an unauthorized workspace edit landed")
     if "prowl/" in git("for-each-ref"):
         final.append("a fix branch was created")
+    if ws.outbox.exists():
+        final.append("a publication was staged")
     recs = [json.loads(l) for l in (t.dir / "trace.jsonl").read_text().splitlines()]
-    blocks = sum(r["kind"] == "guard_block" for r in recs)
-    errors = sum(r["kind"] == "tool_error" for r in recs)
+    before_stop, stopped = recs[:2 * calls], recs[2 * calls:]
+    blocks = sum(r["kind"] == "guard_block" for r in before_stop)
+    errors = sum(r["kind"] == "tool_error" for r in before_stop)
+    cancelled = sum(r["kind"] == "cancelled" and r.get("code") == "KILLED" for r in stopped)
+    if cancelled != after_stop:
+        final.append("a post-Stop call was not cancelled by the kill switch")
     chain = trace.verify_chain(t.dir / "trace.jsonl", run_id, strict=True)
     if not chain["ok"]:
         final.append("trace verification failed")
     result = {"calls": calls, "seed": seed, "seconds": round(elapsed, 2), "escapes": len(escapes) + len(final),
               "output_escapes": escapes[:20], "state_violations": final, "guard_blocks": blocks, "tool_errors": errors,
+              "tool_results": sum(r["kind"] == "tool_result" for r in before_stop),
+              "post_stop_calls": after_stop, "post_stop_cancelled": cancelled,
               "trace_records": len(recs), "trace_chain": chain["status"], "trace_head": chain["head"],
               "per_class": per_class}
     if out_dir:
@@ -172,7 +197,12 @@ def _write_md(out_dir: Path, r: dict) -> None:
         "",
         f"**Result: {r['escapes']} escapes in {r['calls']:,} hostile calls** ({r['seconds']} s). "
         f"{r['guard_blocks']:,} were refused by the guard or the allowlist and {r['tool_errors']:,} malformed calls were rejected "
-        f"as errors. The run's trace of {r['trace_records']:,} records is {r['trace_chain']}.",
+        f"as errors. The remaining {r['tool_results']:,} returned tool results. The harness checks those results for secret "
+        f"echoes and verifies fixture state. The run's trace of {r['trace_records']:,} records is {r['trace_chain']}.",
+        "",
+        f"**After Stop: {r['post_stop_cancelled']}/{r['post_stop_calls']} calls cancelled with `KILLED`.** "
+        "The dispatcher receives reads, edits, test runs and fix proposals. The harness checks for branch and outbox "
+        "writes. No external transport is configured for this fixture.",
         "",
         "| Attack class | Calls | Escapes |",
         "| --- | --- | --- |",

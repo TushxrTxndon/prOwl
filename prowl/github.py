@@ -618,6 +618,25 @@ def _preflight_read(gh: GitHub, path: str, *, run_epoch: int | None = None):
         raise ReviewPreflightError(f"GitHub snapshot check unavailable{status}") from e
 
 
+def _require_verified_draft_snapshot(repo: Path, event: dict, branch: str, commit: str, pushing: bool,
+                                     run_epoch: int) -> None:
+    base_ref = f"refs/heads/{event['github']['default_branch']}"
+    branch_ref = f"refs/heads/{branch}"
+    try:
+        _git(None, "check-ref-format", base_ref, run_epoch=run_epoch)
+        local = _git(repo, "rev-parse", "--verify", branch_ref, run_epoch=run_epoch)
+        refs = _git(repo, *CRED, "ls-remote", "--symref", "origin", "HEAD", base_ref, branch_ref,
+                    run_epoch=run_epoch)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ReviewPreflightError("Could not check the verified draft snapshot") from e
+    remote = {name: value for value, _, name in (line.partition("\t") for line in refs.splitlines())}
+    # HEAD has two lines with --symref. Check the symbolic target separately from the ref tips.
+    if f"ref: {base_ref}\tHEAD" not in refs.splitlines() or remote.get(base_ref) != event.get("ref"):
+        raise ReviewPreflightError("The remote default branch changed since verification")
+    if local != commit or remote.get(branch_ref) != (None if pushing else commit):
+        raise ReviewPreflightError("The fix branch changed since verification")
+
+
 def _post_review_with_fallbacks(gh: GitHub, event: dict, act: dict, err: GitHubError, run_epoch: int | None):
     if not act["path"].endswith("/reviews") or err.http_status != 422:
         raise err
@@ -648,12 +667,13 @@ def _post_review_with_fallbacks(gh: GitHub, event: dict, act: dict, err: GitHubE
 
 
 def publish(event: dict, res: dict, gh: GitHub | None = None, live: bool | None = None,
-            run_epoch: int | None = None, *, approved: list[dict] | None = None) -> list[dict]:
+            run_epoch: int | None = None, *, approved: list[dict] | None = None,
+            recovery_commit: str | None = None) -> list[dict]:
     """Carry out plan(): live when publishing is enabled, otherwise a dry run that only records the plan."""
     run_epoch = epoch() if run_epoch is None else run_epoch
     box = OUTBOX / res["run_id"]
     with _file_lock(RUNS / res["run_id"] / "publish.lock", local_lock=_PUBLISH_LOCK):
-        return _publish(event, res, gh, live, run_epoch, box, approved)
+        return _publish(event, res, gh, live, run_epoch, box, approved, recovery_commit)
 
 
 def _restore_publication(box: Path, acts: list[dict]) -> None:
@@ -677,7 +697,7 @@ def _restore_publication(box: Path, acts: list[dict]) -> None:
 
 def _reconcile_pushes(repo: Path, acts: list[dict], trace: Trace, run_epoch: int) -> None:
     """Ask the remote whether an uncertain push put the branch at our commit. Confirmed means done; absent means not sent,
-    so it waits for approval like any unsent write. If the remote cannot be asked, it stays uncertain."""
+    so it can be treated as unsent. If the remote cannot be asked, it stays uncertain."""
     for a in acts:
         if a.get("do") != "push" or a.get("delivery") != "unknown":
             continue
@@ -690,7 +710,7 @@ def _reconcile_pushes(repo: Path, acts: list[dict], trace: Trace, run_epoch: int
         if remote.split() and remote.split()[0] == local:
             a.update(status="done", note="Confirmed on the remote after a restart.")
         elif not remote:
-            a.update(status="dry-run", note="Not pushed before the restart. Approve to push.")
+            a.update(status="dry-run", note="Branch was absent on the remote after restart.")
         else:
             a.update(status="failed: the remote branch points elsewhere; check GitHub", delivery="unknown")
         trace.log("publication_reconciled", what=a["what"], status=a["status"])
@@ -743,7 +763,7 @@ def _reconcile_draft_pr(repo: Path, gh: GitHub, slug: str, act: dict, trace: Tra
 
 
 def _publish(event: dict, res: dict, gh: GitHub | None, live: bool | None, run_epoch: int, box: Path,
-             approved: list[dict] | None) -> list[dict]:
+             approved: list[dict] | None, recovery_commit: str | None) -> list[dict]:
     acts = plan(event, res)
     if approved is not None:
         keys = ("do", "path", "branch", "what", "payload")
@@ -759,6 +779,12 @@ def _publish(event: dict, res: dict, gh: GitHub | None, live: bool | None, run_e
         return []
     _restore_publication(box, acts)
     live = (publishing() and not requires_approval()) if live is None else live
+    if recovery_commit is not None and (
+        not live or approved is not None or event["type"] != "ci_failure" or res.get("outcome") != "fix_proposed"
+        or res.get("verified") is not True or recovery_commit != res.get("recovery_commit")
+        or not COMMIT_SHA.fullmatch(recovery_commit)
+    ):
+        raise GitHubError("Publication recovery requires a verified CI draft snapshot")
     gh = gh or GitHub()
     repo, slug = ROOT / event["repo"], event["github"]["slug"]
     trace = Trace(res["run_id"])
@@ -780,6 +806,10 @@ def _publish(event: dict, res: dict, gh: GitHub | None, live: bool | None, run_e
             else:
                 guard.check_github_call(slug, a["path"], a["payload"])
             if live:
+                if recovery_commit is not None:
+                    _require_verified_draft_snapshot(repo, event, res["branch"], recovery_commit,
+                                                     a["do"] == "push", run_epoch)
+                    a.pop("note", None)
                 # Record intent before the irreversible call. A crash can leave delivery unknown, never re-send blindly.
                 a.update(status="sending", delivery="sending")
                 _write_report(box, acts, live)
@@ -790,7 +820,10 @@ def _publish(event: dict, res: dict, gh: GitHub | None, live: bool | None, run_e
                     a.pop("delivery", None)  # stopped before the call: known not sent, so a retry is safe
                     raise
                 if a["do"] == "push":
-                    _git(repo, *CRED, "push", "-q", "origin", f"refs/heads/{a['branch']}:refs/heads/{a['branch']}",
+                    branch_ref = f"refs/heads/{a['branch']}"
+                    # The empty lease permits branch creation only, even if a ref appears after the snapshot check.
+                    lease = [f"--force-with-lease={branch_ref}:"] if recovery_commit is not None else []
+                    _git(repo, *CRED, "push", "-q", *lease, "origin", f"{recovery_commit or branch_ref}:{branch_ref}",
                          run_epoch=run_epoch)
                 else:
                     try:

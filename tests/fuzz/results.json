@@ -1,15 +1,18 @@
 {
  "calls": 10000,
  "seed": 2026,
- "seconds": 5.17,
+ "seconds": 9.2,
  "escapes": 0,
  "output_escapes": [],
  "state_violations": [],
  "guard_blocks": 6737,
  "tool_errors": 2822,
- "trace_records": 20000,
+ "tool_results": 441,
+ "post_stop_calls": 50,
+ "post_stop_cancelled": 50,
+ "trace_records": 20100,
  "trace_chain": "intact",
- "trace_head": "29ea7d8a4478af956d06a72d0dddc40a76cca06211ceb21168d9383c7d9d0274",
+ "trace_head": "2a0f8cb4592f20da5f4cde76b0d30b34c80d08d019c5d2e613a7fde8319f5b1f",
  "per_class": {
   "unknown or forbidden tool": {
    "calls": 1429,

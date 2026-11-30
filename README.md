@@ -12,6 +12,17 @@
 
 [![CI](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml/badge.svg)](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml) · Python 3.12+ · [MIT](LICENSE) · Agentware 2026, Developer Workflow track
 
+## For judges: 5 minutes
+
+| Time | What to check |
+| :-- | :-- |
+| 0:00–2:35 | Watch a failed GitHub Actions run turn into a verified draft PR, then see Stop cancel a second run and Resume pick it up. [Narrated demo](https://youtu.be/evUgXkHCHIk) |
+| 2:35–3:20 | Open the real draft and inspect the patch and its checks. [Draft PR #8](https://github.com/TushxrTxndon/prowl-playground/pull/8) · [GitHub checks](https://github.com/TushxrTxndon/prowl-playground/pull/8/checks) |
+| 3:20–4:10 | Inspect the stopped commit, the zero-write receipt, and the stale-epoch refusal after Resume. [Interactive Stop receipt](https://tushxrtxndon.github.io/prOwl/site/?view=stop#run=20261130-152338-4931-kill-switch-proof) · [Receipt JSON](docs/kill-receipt.json) |
+| 4:10–5:00 | Compare the separate proofs for real GitHub delivery, restart recovery, and tests on an unseen PR. [Crash drill](tests/restart/autonomous/RESULTS.md) · [Hosted read-only comparison](https://github.com/TushxrTxndon/prOwl/actions/runs/46476378570) |
+
+For a local check with no account or API key, run [`python -m prowl judge`](#quickstart).
+
 ## The demo, and the evidence behind it
 
 [![Watch the demo: one live take, real GitHub, real model, real Docker](docs/readme/prOwl.png)](https://youtu.be/evUgXkHCHIk)
@@ -22,7 +33,9 @@
 2. **A second bad commit, stopped mid-run.** **Stop everything** cancels it **37 ms** after the click: nothing committed, nothing posted. [Trace](tests/live/traces/20261130-164422-8589-tests-fail-on-main-at-5de9106-simplify-f/trace.jsonl)
 3. **Resume.** A fresh run with a new kill epoch takes over and opens **[draft PR #9](https://github.com/TushxrTxndon/prowl-playground/pull/9)**; the stopped run's stale epoch can never publish. [Trace](tests/live/traces/20261130-164444-3764-tests-fail-on-main-at-5de9106-simplify-f/trace.jsonl)
 
-It also fixes code it has never seen. On ten real historical bugs from [boltons](https://github.com/mahmoud/boltons), an external open-source library, graded by the project's own 600+ test suite in a clean checkout: **9/10 on the first pass. The remaining case passed after we fixed a guard that miscounted pytest subtests**; on that first attempt the agent had the right fix, and escalated to a person instead of arguing with its own evidence ([real bugs, both traces](tests/realbugs/RESULTS.md)). And it is repeatable: the same broken commit, **5 fresh live runs, 5 identical one-line fixes**, each re-tested in a clean checkout ([results](tests/repeat/RESULTS.md)). ### The kill switch: a stopped run can never publish after Resume
+It also fixes code it has never seen. On ten real historical bugs from [boltons](https://github.com/mahmoud/boltons), an external open-source library, graded by the project's own 600+ test suite in a clean checkout: **9/10 on the first pass. The remaining case passed after we fixed a guard that miscounted pytest subtests**; on that first attempt the agent had the right fix, and escalated to a person instead of arguing with its own evidence ([real bugs, both traces](tests/realbugs/RESULTS.md)). And it is repeatable: the same broken commit, **5 fresh live runs, 5 identical one-line fixes**, each re-tested in a clean checkout ([results](tests/repeat/RESULTS.md)).
+
+### The kill switch: a stopped run can never publish after Resume
 
 Stop bumps a kill epoch that every loop, tool and GitHub write checks, so work in progress is cancelled, not finished, and a stale run cannot come back and post late. Each number has its own scope:
 
@@ -73,13 +86,13 @@ Every number links to its trace or report. `python -m prowl judge` re-checks the
 | **554** [tool calls in the ledger](tests/LEDGER.md) | All 105 chain-bearing runs verified. The ledger separately fingerprints 26 older unchained records |
 | **Automated checks** | Linux (Python 3.12, 3.13) and Windows, with hash-locked dependencies, Ruff, and the full `judge` run |
 
-The [Sonnet replication](tests/realbugs-sonnet/RESULTS.md) recorded 9 verified repairs in 30 scheduled attempts. Two attempts were interrupted by the test harness and 19 ended at the provider's usage limit. All outcomes and traces are kept.
+The [Sonnet replication](tests/realbugs-sonnet/RESULTS.md) recorded 9 verified repairs across 8 distinct bugs in 30 scheduled attempts. Two attempts were interrupted by the test harness and 19 ended at the provider's usage limit. All outcomes and traces are kept.
 
 The [near-miss write-up](docs/near-miss.md) covers a real bug these runs exposed: one broken commit reported twice opened a duplicate PR. It is now one case, with a regression test.
 
 ## Quickstart
 
-Requires **Python 3.12+** and **Git**. No API key, no GitHub account, no model calls, $0. A fresh clone to a passing `judge` took 2.5 minutes on Windows.
+Requires **Python 3.12+** and **Git**. No API key, no GitHub account, no model calls, $0. The Windows job in [CI](https://github.com/TushxrTxndon/prOwl/actions/workflows/ci.yml) shows separate timings for dependency installation, the test suite and `judge`.
 
 ```bash
 git clone https://github.com/TushxrTxndon/prOwl.git && cd prOwl
@@ -107,7 +120,10 @@ python -m prowl preview owner/repo 123                     # review one PR, read
 python -m prowl watch --github owner/repo                  # unattended, dry run: nothing is posted
 python -m prowl watch --github owner/repo --publish        # unattended, posting to GitHub
 python -m prowl watch --github owner/repo --publish --approve   # hold each post for your approval
+python -m prowl watch --github owner/repo --publish --resume-verified-drafts
 ```
+
+With `--resume-verified-drafts`, restarting the watcher with the same option can finish sending an independently verified CI repair for a subscribed repository. It checks that the verified commit and the remote default branch are still current. A Stop or an uncertain draft delivery blocks unattended publication. [Crash drill](tests/restart/autonomous/RESULTS.md)
 
 The local monitor and walkthrough run at `http://127.0.0.1:8765` while `watch` runs, with **Stop everything** at the top. `preview --checks-only` gives the PR-versus-merge-base test comparison with zero model calls.
 

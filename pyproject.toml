@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Unattended on-call agent for CI failures, pull requests and issues, with guardrails enforced in code."
 requires-python = ">=3.12"
 license = "MIT"
-dependencies = ["anthropic>=2.14", "pytest>=8"]
+dependencies = ["anthropic==2.14.0", "pytest==9.2.0"]
 
 [dependency-groups]
 ci = ["graphifyy", "ruff==0.14.0"]

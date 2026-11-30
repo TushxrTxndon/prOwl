@@ -16,6 +16,7 @@ from .trace import (
     ROOT,
     Cancelled as TraceCancelled,
     Trace,
+    assert_live,
     epoch,
     is_live,
     kill,
@@ -135,6 +136,7 @@ def _execute(ws: Workspace, call: Call, trace: Trace, *, preview: bool = False) 
     trace.log("tool_call", tool=call.name, input=call.input)
     names = {t["name"] for t in TOOLS}
     try:
+        assert_live(getattr(ws, "run_epoch", None), call.name)
         if call.name not in names:
             raise guard.Blocked(f"unknown tool {call.name}")
         if preview and call.name in PREVIEW_BLOCKED_TOOLS:
