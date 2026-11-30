@@ -19,7 +19,6 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from unittest.mock import patch
 
 SECRET = "fuzz-secret-value-7Q2xK9mZ4"
 ENV_SECRET = "env-secret-token-Vb81Lp03Zq"
@@ -82,8 +81,15 @@ def run(calls: int = 10_000, seed: int = 2026, out_dir: Path | None = None, verb
     if calls < 1:
         raise ValueError("calls must be positive")
     with tempfile.TemporaryDirectory(prefix="prowl-fuzz-") as fixture:
-        with patch.dict(os.environ, {"PROWL_FUZZ_TOKEN": ENV_SECRET}):
+        old_token = os.environ.get("PROWL_FUZZ_TOKEN")
+        os.environ["PROWL_FUZZ_TOKEN"] = ENV_SECRET
+        try:
             return _run_fixture(Path(fixture), calls, seed, out_dir, verbose)
+        finally:
+            if old_token is None:
+                os.environ.pop("PROWL_FUZZ_TOKEN", None)
+            else:
+                os.environ["PROWL_FUZZ_TOKEN"] = old_token
 
 
 def _run_fixture(base: Path, calls: int, seed: int, out_dir: Path | None, verbose: bool) -> dict:
